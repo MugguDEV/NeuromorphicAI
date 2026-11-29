@@ -162,7 +162,12 @@ def build_meadow_world(
     sky_node = w_nodes.new("ShaderNodeTexSky")
     sky_node.location = (-160, 80)
     if hasattr(sky_node, "sky_type"):
-        sky_node.sky_type = "NISHITA"
+        sky_prop = sky_node.bl_rna.properties.get("sky_type")
+        avail_sky = {item.identifier for item in sky_prop.enum_items} if sky_prop else set()
+        for cand in ("NISHITA", "MULTIPLE_SCATTERING", "SINGLE_SCATTERING", "HOSEK_WILKIE"):
+            if not avail_sky or cand in avail_sky:
+                sky_node.sky_type = cand
+                break
     elev_rad = math.radians(world_spec.sun_elevation_deg)
     az_rad = math.radians(world_spec.sun_azimuth_deg)
     if hasattr(sky_node, "sun_disc"):
