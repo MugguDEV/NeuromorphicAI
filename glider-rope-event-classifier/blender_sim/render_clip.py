@@ -222,6 +222,7 @@ def render_single_clip(
     split: str = "train",
     forced_subtype: str | None = None,
     forced_severity: str | None = None,
+    forced_cable_type: str | None = None,
     render_scale_override: float | None = None,
     num_frames_override: int | None = None,
     taa_samples_override: int | None = None,
@@ -242,7 +243,7 @@ def render_single_clip(
         num_frames_override=num_frames_override,
         mounting_override=mounting_override,
     )
-    rope_spec = sample_rope_spec(cfg, rng)
+    rope_spec = sample_rope_spec(cfg, rng, forced_cable_type=forced_cable_type)
     subtype, severity = sample_class_and_severity(
         cfg,
         rng,
@@ -272,27 +273,29 @@ def render_single_clip(
     )
     rig = build_evk3_camera_and_rope_rig(scene=scene, spec=ok_spec, rope_focus_pt=rope_focus_pt)
 
-    fiber_mat, melt_mat, core_mat = create_rope_materials(rope_spec, seed=int(seed))
+    primary_mat, melt_mat, core_mat, tracer_mat = create_rope_materials(rope_spec, seed=int(seed))
     radius_fn, melt_fn, strand_gaps, parted_zone = make_rope_modifiers(rope_spec, defect_spec)
     build_rope_mesh(
         spec=rope_spec,
         parent_obj=rig["rope_rig"],
-        fiber_mat=fiber_mat,
+        primary_mat=primary_mat,
         melt_mat=melt_mat,
+        core_mat=core_mat,
+        tracer_mat=tracer_mat,
         radius_scale_fn=radius_fn,
         melt_mask_fn=melt_fn,
         strand_gaps=strand_gaps,
         parted_zone=parted_zone,
     )
 
-    # Relative airflow sweeps protruding fibers opposite to rope motion
+    # Relative airflow sweeps protruding fibers opposite to cable motion
     airflow_sign = -ok_spec.motion_sign
     _, defect_kps_local = build_defect_meshes(
         parent_obj=rig["rope_rig"],
         rope_spec=rope_spec,
         defect_spec=defect_spec,
         airflow_sign=airflow_sign,
-        fiber_mat=fiber_mat,
+        primary_mat=primary_mat,
         core_mat=core_mat,
         rng=rng,
     )
@@ -380,6 +383,7 @@ def render_single_clip(
         "label": int(defect_spec.label),
         "subtype": defect_spec.subtype,
         "severity": defect_spec.severity,
+        "cable_type": rope_spec.construction,
         "render_engine": chosen_engine,
         "width": ok_spec.render_width,
         "height": ok_spec.render_height,
@@ -392,6 +396,7 @@ def render_single_clip(
         "rope_apparent_px": rope_px_diam,
         "mm_per_px": round(ok_spec.mm_per_px, 4),
         "rope_speed_kmh": round(ok_spec.rope_speed_m_s * 3.6, 2),
+        "vehicle_speed_kmh": round(ok_spec.vehicle_speed_m_s * 3.6, 2),
         "focal_length_mm": ok_spec.focal_length_mm,
         "f_stop": round(ok_spec.f_stop, 2),
         "distance_m": round(ok_spec.distance_m, 3),
@@ -414,13 +419,14 @@ def render_single_clip(
 def _parse_blender_cli_args() -> argparse.Namespace:
     argv = sys.argv
     user_args = argv[argv.index("--") + 1 :] if "--" in argv else []
-    parser = argparse.ArgumentParser(description="Headless Blender 4.x EVK3 IMX636 rope clip renderer.")
+    parser = argparse.ArgumentParser(description="Headless Blender 4.x EVK3 IMX636 cable clip renderer.")
     parser.add_argument("--config", type=str, default=str(THIS_DIR / "sim_config.yaml"))
     parser.add_argument("--jobs-json", type=str, default=None, help="Batch job queue JSON for persistent session")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--split", type=str, default="train")
     parser.add_argument("--subtype", type=str, default=None)
     parser.add_argument("--severity", type=str, default=None)
+    parser.add_argument("--cable-type", type=str, default=None)
     parser.add_argument("--exr-dir", type=str, default=None)
     parser.add_argument("--gt-json", type=str, default=None)
     parser.add_argument("--render-scale", type=float, default=None, help="Resolution % override (e.g. 25)")
@@ -447,15 +453,16 @@ def main() -> None:
                 split=str(job.get("split", "train")),
                 forced_subtype=job.get("subtype"),
                 forced_severity=job.get("severity"),
+                forced_cable_type=job.get("cable_type"),
                 render_scale_override=job.get("render_scale"),
                 num_frames_override=job.get("num_frames"),
                 taa_samples_override=job.get("taa_samples"),
                 mounting_override=job.get("mounting_mode"),
             )
             print(
-                f"[blender {idx}/{len(jobs)}] Rendered {meta['subtype']} "
-                f"({meta['width']}x{meta['height']}, {meta['num_frames']} EXR frames, "
-                f"rope={meta['rope_apparent_px']} px)"
+                f"[blender {idx}/{len(jobs)}] Rendered {meta['cable_type']} | {meta['subtype']} | "
+                f"mode={meta['mounting_mode']} ({meta['width']}x{meta['height']}, "
+                f"{meta['num_frames']} EXR frames, rope={meta['rope_apparent_px']} px)"
             )
         return
 
@@ -471,13 +478,14 @@ def main() -> None:
         split=args.split,
         forced_subtype=args.subtype,
         forced_severity=args.severity,
+        forced_cable_type=args.cable_type,
         render_scale_override=args.render_scale,
         num_frames_override=args.num_frames,
         taa_samples_override=args.taa_samples,
         mounting_override=args.mounting_mode,
     )
     print(
-        f"[blender ok] Rendered {meta['subtype']} ({meta['num_frames']} frames @ "
+        f"[blender ok] Rendered {meta['cable_type']} | {meta['subtype']} ({meta['num_frames']} frames @ "
         f"{meta['width']}x{meta['height']}) -> {args.exr_dir}"
     )
 

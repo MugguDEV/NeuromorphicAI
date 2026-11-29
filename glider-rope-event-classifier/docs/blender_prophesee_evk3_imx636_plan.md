@@ -179,7 +179,11 @@ blender_sim/
 1. **Meilenstein 1 (Abgeschlossen):** Auslegungsparameter festgelegt + Blender 4.2 LTS Headless-Pipeline eingerichtet.
 2. **Meilenstein 2 (Abgeschlossen):** Vollständiger Pipeline-Durchlauf (`rope_builder.py` + `meadow_world.py` + `camera_rig.py` + `render_clip.py` + `exr_to_prophesee.py` + `run_batch.py`) implementiert und visuell verifiziert.
 3. **Meilenstein 3 (Abgeschlossen):** Alle 6 Klassen, Domain Randomization (Nishita-Sonne, Wiese, Vibration, Schmutz, IMX636-Biases, Trail/ERC), `.h5`- & `.dat`-Export sowie 3D→2D-Ground-Truth-Export inkl. Unit-Tests (`tests/test_blender_sim.py`) umgesetzt.
-4. **Meilenstein 4 (Sim-to-Real-Kalibrierung mit echter EVK3-Hardware):**
+4. **Meilenstein 3b (Abgeschlossen — Fahrendes Zugfahrzeug & 4 Seilarten):**
+   - **6-DoF-Fahrzeugkinematik (`mounting_mode: vehicle_moving`):** `vehicle_active` (Zugfahrzeug `25–38 km/h` + aktiver Seilauszug `14–32 km/h`) und `vehicle_no_payout` (Zugfahrzeug `25–38 km/h` + elastischer Tow-Hitch-Surge + Wiesenfederung/Motorvibration + bewegter Wiesen-Optical-Flow).
+   - **4 prozedurale 3D-Seilarten (`mixed_all`):** `dyneema_braid_12` (12-Strang UHMWPE), `kernmantle_sheathed` (Mantel + Kontrastkern + Spiral-Kennfaden), `twisted_3strand` (3-Strang PP gedreht) und `steel_wire_6strand` (metallisches 6-litziges Stahlseil inkl. Fleischhaken & Korbbildung).
+   - **Automatische Preview-Ausgaben:** 6-Klassen-Grid (`evk3_blender_preview.png`), 4-Seilarten-Grid (`evk3_cable_types_preview.png`) und animiertes Zeitverlaufs-GIF (`evk3_moving_vehicle_preview.gif`).
+5. **Meilenstein 4 (Sim-to-Real-Kalibrierung mit echter EVK3-Hardware):**
    - Eine kurze **10-s-Außenaufnahme** mit dem echten **Prophesee EVK3** über grüner Wiese bei `~30 km/h` erstellen.
    - Seildicke in Pixeln sowie Event-Raten auf Seil vs. Wiese zwischen 10 Blender-Clips und 10 echten EVK3-Ausschnitten abgleichen (`bias_diff`, DoF-Blende, Gras-Kontrast in `sim_config.yaml` nachjustieren).
    - Danach `2.400` Clips im Batch rendern (`python -m blender_sim.run_batch --num-clips 2400`), **Pretraining** von `SpikingEventRopeNet` starten (`python -m src.train_pretrain --arch snn --manifest data/blender_evk3_events/manifest.csv`) und per **2-Phasen-Fine-Tuning** auf echte EVK3-Daten adaptieren (`src/train_finetune.py`).

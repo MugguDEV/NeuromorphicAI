@@ -22,14 +22,14 @@ Das System arbeitet zweistufig:
 ```text
 glider-rope-event-classifier/
 ├── blender_sim/
-│   ├── sim_config.yaml                # Prophesee EVK3 (IMX636) Optik-, 30-km/h-Kinematik- & Bias-Konfiguration
-│   ├── rope_builder.py                # Prozedurales 3D-12-Strang-Dyneema-Geflecht + PBR-Anisotropie/Schmutz
-│   ├── defect_generator.py            # Alle 6 Klassen (intact, splice_ok, fray_chafing, cut_strand, core_out, necking_melt)
-│   ├── meadow_world.py                # Nishita-Sonnenlicht, 50x50m-Flugplatzwiese, 3D-Gras & Horizont
-│   ├── camera_rig.py                  # EVK3 CS-Mount-Kamera (6,2208x3,4992 mm, 4,86 µm), DoF & Kinematik
+│   ├── sim_config.yaml                # Prophesee EVK3 (IMX636) Optik-, Zugfahrzeug-30-km/h-Kinematik- & 4-Kabelarten-Konfig
+│   ├── rope_builder.py                # 4 prozedurale 3D-Seilarten (Dyneema 12-Braid, Kernmantel, 3-Strang PP, 6-Litz Stahlseil)
+│   ├── defect_generator.py            # Alle 6 Klassen angepasst auf Polymer & Stahl (inkl. Fleischhaken & Korbbildung)
+│   ├── meadow_world.py                # Nishita-Sonnenlicht, bewegte 50x50m-Flugplatzwiese (Optical Flow), 3D-Gras & Horizont
+│   ├── camera_rig.py                  # EVK3 CS-Mount-Kamera (6,2208x3,4992 mm, 4,86 µm), DoF & 6-DoF-Fahrzeugkinematik
 │   ├── render_clip.py                 # Headless Blender-4.x-Renderer (Linear OpenEXR HDR + 3D->2D BBox GT)
 │   ├── exr_to_prophesee.py            # Linear-EXR -> IMX636 Events (.h5 & Prophesee .dat) + Trail/ERC + Cleanup
-│   └── run_batch.py                   # Batch-Orchestrierung mit leckagefreien Seed-Splits & Diagnose-Grid
+│   └── run_batch.py                   # Batch-Orchestrierung (stratifiziert über 4 Kabelarten x 6 Klassen) & Previews (PNG/GIF)
 ├── configs/
 │   └── default.yaml                   # Zentrale Konfiguration (model.arch: "snn", DVS-Physik, Training)
 ├── data/
@@ -127,11 +127,14 @@ python -m src.generate_dataset
 ```
 
 ### 3. Blender 4.x Prophesee EVK3 (IMX636) 3D-Simulation (`blender_sim/`)
-Erzeugt physikalisch kalibrierte 3D-Tageslicht-Wiesen-Aufnahmen (12-Strang-Dyneema-Geflecht bei `~30 km/h`, Linear-OpenEXR HDR ohne Motion Blur via `BLENDER_EEVEE_NEXT`, 3D→2D-Ground-Truth-Bounding-Boxes `*_gt.json`, `.h5` & Prophesee `.dat`):
+Erzeugt physikalisch kalibrierte 3D-Tageslicht-Wiesen-Aufnahmen mit **fahrendem Zugfahrzeug (`~30 km/h`, 6-DoF-Wiesenfederung, Motorvibration, Seil-Surge & Wiesen-Optical-Flow)** sowie **4 prozeduralen Seilarten** (`dyneema_braid_12`, `kernmantle_sheathed`, `twisted_3strand`, `steel_wire_6strand`) als Linear-OpenEXR HDR ohne Motion Blur via `BLENDER_EEVEE_NEXT`, inkl. 3D→2D-Ground-Truth-Bounding-Boxes (`*_gt.json`), `.h5`, Prophesee `.dat` und visuellen Previews (`evk3_blender_preview.png`, `evk3_cable_types_preview.png`, `evk3_moving_vehicle_preview.gif`):
 
 ```powershell
-# Schneller 6-Klassen-Prototyp (intact, splice_ok, fray_chafing, cut_strand, core_out, necking_melt)
-python -m blender_sim.run_batch --prototype --render-scale 25 --num-frames 12 --taa-samples 4
+# 12-Clip-Showcase (alle 6 Klassen x alle 4 Kabelarten, fahrendes Zugfahrzeug, train/val/test)
+python -m blender_sim.run_batch --prototype --render-scale 25 --num-frames 6 --taa-samples 2
+
+# Gezielt eine Kabelart oder statische Montage erzwingen
+python -m blender_sim.run_batch --num-clips 40 --cable-type steel_wire_6strand --mounting-mode vehicle_active
 
 # Vollständiger EVK3-Datensatz (z. B. 2.400 Clips mit strikten Train/Val/Test-Seed-Splits)
 python -m blender_sim.run_batch --num-clips 2400

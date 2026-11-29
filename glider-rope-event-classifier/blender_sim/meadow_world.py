@@ -75,30 +75,32 @@ def _create_meadow_ground_material(seed: int) -> Any:
     coord.location = (-680, 0)
 
     noise_macro = nodes.new("ShaderNodeTexNoise")
-    noise_macro.location = (-400, 180)
-    noise_macro.inputs["Scale"].default_value = 2.4
-    noise_macro.inputs["Detail"].default_value = 5.0
+    noise_macro.location = (-400, 200)
+    noise_macro.inputs["Scale"].default_value = 3.8
+    noise_macro.inputs["Detail"].default_value = 6.0
     links.new(coord.outputs["Object"], noise_macro.inputs["Vector"])
+
+    # High-contrast clover / dandelion / dry turf clumps visible as moving background streaks
+    clump_ramp = nodes.new("ShaderNodeValToRGB")
+    clump_ramp.location = (-180, 200)
+    clump_ramp.color_ramp.elements[0].position = 0.36
+    clump_ramp.color_ramp.elements[0].color = (0.042, 0.145, 0.024, 1.0)
+    clump_ramp.color_ramp.elements[1].position = 0.68
+    clump_ramp.color_ramp.elements[1].color = (0.195, 0.305, 0.068, 1.0)
+    links.new(noise_macro.outputs["Fac"], clump_ramp.inputs["Fac"])
 
     noise_micro = nodes.new("ShaderNodeTexNoise")
     noise_micro.location = (-400, -120)
-    noise_micro.inputs["Scale"].default_value = 38.0
+    noise_micro.inputs["Scale"].default_value = 46.0
     noise_micro.inputs["Detail"].default_value = 8.0
     links.new(coord.outputs["Object"], noise_micro.inputs["Vector"])
 
-    mix_col = nodes.new("ShaderNodeMix")
-    mix_col.location = (20, 160)
-    mix_col.data_type = "RGBA"
-    # Rich green airfield grass vs sun-warmed clover/thatch patches
-    mix_col.inputs[6].default_value = (0.065, 0.195, 0.038, 1.0)
-    mix_col.inputs[7].default_value = (0.145, 0.235, 0.052, 1.0)
-    links.new(noise_macro.outputs["Fac"], mix_col.inputs[0])
-    links.new(mix_col.outputs[2], bsdf.inputs["Base Color"])
+    links.new(clump_ramp.outputs["Color"], bsdf.inputs["Base Color"])
 
     bump = nodes.new("ShaderNodeBump")
     bump.location = (40, -140)
-    bump.inputs["Strength"].default_value = 0.35
-    bump.inputs["Distance"].default_value = 0.015
+    bump.inputs["Strength"].default_value = 0.45
+    bump.inputs["Distance"].default_value = 0.020
     links.new(noise_micro.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
 
@@ -107,15 +109,15 @@ def _create_meadow_ground_material(seed: int) -> Any:
 
 
 def _create_grass_blade_material(seed: int) -> Any:
-    """Translucent chlorophyll-green grass blade material."""
+    """Sunlit chlorophyll-green grass blade material with high sunlit reflectance."""
     import bpy
 
     mat = bpy.data.materials.new(name=f"GrassBladesMat_{seed}")
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
-        set_bsdf_socket(bsdf, ("Base Color",), (0.085, 0.255, 0.045, 1.0))
-        set_bsdf_socket(bsdf, ("Roughness",), 0.58)
+        set_bsdf_socket(bsdf, ("Base Color",), (0.135, 0.340, 0.055, 1.0))
+        set_bsdf_socket(bsdf, ("Roughness",), 0.48)
         set_bsdf_socket(bsdf, ("Subsurface Weight", "Subsurface"), 0.25)
     return mat
 

@@ -368,6 +368,7 @@ def convert_exr_sequence_to_events(
     cleanup_exr: bool = True,
     rng: np.random.Generator | None = None,
     save_mid_rgb_npy: Path | None = None,
+    save_rgb_stack_npy: Path | None = None,
 ) -> dict[str, Any]:
     """
     Load rendered linear OpenEXR frames, simulate Prophesee EVK3 IMX636 events,
@@ -396,11 +397,14 @@ def convert_exr_sequence_to_events(
     lum_list: list[np.ndarray] = []
     mid_idx = len(exr_files) // 2
     mid_rgb: np.ndarray | None = None
+    tonemapped_stack: list[np.ndarray] = []
 
     for idx, exr_path in enumerate(exr_files):
         rgb = read_linear_exr_rgb(exr_path)
         if idx == mid_idx:
             mid_rgb = rgb
+        if save_rgb_stack_npy is not None:
+            tonemapped_stack.append(tonemap_hdr_preview(rgb))
         lum_list.append(linear_rgb_to_luminance(rgb))
 
     lum_stack = np.stack(lum_list, axis=0)
@@ -417,6 +421,9 @@ def convert_exr_sequence_to_events(
         "rope_speed_kmh": float(gt_meta.get("rope_speed_kmh", 30.0)),
         "focal_length_mm": float(gt_meta.get("focal_length_mm", 16.0)),
         "distance_m": float(gt_meta.get("distance_m", 0.65)),
+        "cable_type": str(gt_meta.get("cable_type", "dyneema_braid_12")),
+        "mounting_mode": str(gt_meta.get("mounting_mode", "vehicle_active")),
+        "vehicle_speed_kmh": float(gt_meta.get("vehicle_speed_kmh", 30.0)),
     }
 
     exported_paths: dict[str, str] = {}
@@ -431,13 +438,20 @@ def convert_exr_sequence_to_events(
         save_prophesee_dat(
             dat_path,
             events,
-            comment=f"EVK3-IMX636 subtype={gt_meta['subtype']} label={gt_meta['label']}",
+            comment=(
+                f"EVK3-IMX636 subtype={gt_meta['subtype']} label={gt_meta['label']} "
+                f"cable_type={h5_meta['cable_type']} mounting_mode={h5_meta['mounting_mode']}"
+            ),
         )
         exported_paths["dat"] = str(dat_path)
 
     if save_mid_rgb_npy is not None and mid_rgb is not None:
         save_mid_rgb_npy.parent.mkdir(parents=True, exist_ok=True)
         np.save(save_mid_rgb_npy, tonemap_hdr_preview(mid_rgb))
+
+    if save_rgb_stack_npy is not None and tonemapped_stack:
+        save_rgb_stack_npy.parent.mkdir(parents=True, exist_ok=True)
+        np.save(save_rgb_stack_npy, np.stack(tonemapped_stack, axis=0))
 
     dur_s = max(1e-6, float(timestamps_us[-1] - timestamps_us[0]) * 1e-6)
     mev_s = (len(events) / dur_s) * 1e-6

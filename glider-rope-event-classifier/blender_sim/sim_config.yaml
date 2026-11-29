@@ -1,5 +1,5 @@
 # Prophesee Evaluation Kit v3 (EVK3 - IMX636 720P-CD-CS-MOUNT)
-# Blender 4.x Physical Simulation & Domain Randomization Config
+# Blender 4.x Physical Simulation: Moving Tow Vehicle (~30 km/h) & Multi-Cable Suite
 
 seed: 20261129
 
@@ -30,24 +30,29 @@ optics:
   focus_error_m_std: 0.006
 
 kinematics:
-  # "static" (stationary ground/winch guide, meadow static, rope @ ~30 km/h)
-  # "vehicle_no_payout" (mounted on 30 km/h tow vehicle, rope vibrates in place, meadow rushes by)
-  # "vehicle_active" (vehicle moving + active rope payout + 6-DoF vibration)
-  # "mixed" (domain-randomized mix across modes)
-  mounting_mode: "static"
-  rope_speed_kmh_range: [24.0, 38.0]   # Nominal 30 km/h = 8.333 m/s
+  # Default: "vehicle_moving" (randomizes across moving-vehicle modes "vehicle_active" & "vehicle_no_payout")
+  # Other modes: "vehicle_active", "vehicle_no_payout", "static", "mixed"
+  mounting_mode: "vehicle_moving"
+  rope_speed_kmh_range: [24.0, 38.0]          # Nominal ~30 km/h (8.333 m/s) in static mode
+  vehicle_speed_kmh_range: [25.0, 38.0]       # Tow car driving across meadow (~30 km/h)
+  vehicle_active_payout_kmh_range: [14.0, 32.0]
+  vehicle_surge_freq_hz_range: [3.0, 8.5]     # Elastic tow-tension surge in vehicle_no_payout mode
+  vehicle_surge_amp_mm_range: [5.0, 20.0]
   bidirectional_prob: 0.50
   climb_angle_deg_range: [5.0, 38.0]
-  camera_pitch_deg_range: [-22.0, 22.0]
+  camera_pitch_deg_range: [-22.0, 18.0]
   camera_roll_deg_range: [-4.0, 4.0]
-  flutter_freq_hz_range: [12.0, 75.0]
-  flutter_amp_mm_range: [1.5, 9.0]
+  flutter_freq_hz_range: [14.0, 75.0]
+  flutter_amp_mm_range: [2.0, 10.0]
   axial_spin_deg_per_s_range: [-180.0, 180.0]
-  vehicle_speed_kmh_range: [25.0, 35.0]
-  vehicle_turf_freq_hz_range: [2.5, 14.0]
-  vehicle_turf_amp_mm_range: [2.0, 10.0]
-  vehicle_engine_freq_hz_range: [28.0, 75.0]
-  vehicle_engine_amp_mm_range: [0.15, 0.75]
+  # 6-DoF Tow-Vehicle Grass-Turf Suspension Bounce + Engine Vibration
+  vehicle_turf_freq_hz_range: [2.5, 13.5]
+  vehicle_turf_amp_mm_range: [3.0, 12.0]
+  vehicle_engine_freq_hz_range: [28.0, 78.0]
+  vehicle_engine_amp_mm_range: [0.20, 0.85]
+  vehicle_pitch_vib_deg_range: [0.08, 0.36]
+  vehicle_yaw_vib_deg_range: [0.05, 0.24]
+  vehicle_roll_vib_deg_range: [0.08, 0.32]
 
 sampling:
   max_pixel_step_per_frame: 0.85
@@ -56,8 +61,12 @@ sampling:
   max_frames: 450
 
 rope:
-  # "braid_12" (12-strand hollow Dyneema/HMPE braid), "sheathed", or "mixed"
-  construction: "braid_12"
+  # "mixed_all" samples across all 4 glider cable types:
+  #   - "dyneema_braid_12": 12-strand hollow UHMWPE/Dyneema winch braid
+  #   - "kernmantle_sheathed": Woven protective polymer jacket + spiral tracer over UHMWPE core
+  #   - "twisted_3strand": 3-strand Z-laid polypropylene/PE car-tow rope
+  #   - "steel_wire_6strand": Galvanized 6x7 / 6x19 steel winch wire rope
+  construction: "mixed_all"
   length_m: 1.80
   diameter_mm_range: [4.5, 6.5]
   num_strands: 12
@@ -69,6 +78,30 @@ rope:
   coat_weight_range: [0.08, 0.22]
   dirt_stain_prob: 0.45
   wet_sheen_prob: 0.25
+  cable_types:
+    dyneema_braid_12:
+      weight: 0.30
+      diameter_mm_range: [4.5, 6.5]
+      lay_pitch_factor_range: [8.5, 11.5]
+      roughness_range: [0.30, 0.52]
+    kernmantle_sheathed:
+      weight: 0.25
+      diameter_mm_range: [5.5, 8.0]
+      lay_pitch_factor_range: [7.5, 10.5]
+      roughness_range: [0.38, 0.62]
+      tracer_prob: 0.85
+    twisted_3strand:
+      weight: 0.20
+      diameter_mm_range: [6.5, 9.5]
+      lay_pitch_factor_range: [5.5, 7.8]
+      roughness_range: [0.46, 0.68]
+      tracer_prob: 0.45
+    steel_wire_6strand:
+      weight: 0.25
+      diameter_mm_range: [4.2, 5.2]
+      lay_pitch_factor_range: [6.2, 8.2]
+      roughness_range: [0.22, 0.40]
+      metallic_range: [0.85, 0.95]
   colors:
     safety_yellow: [0.88, 0.72, 0.06]
     neon_orange: [0.90, 0.26, 0.04]
@@ -76,6 +109,10 @@ rope:
     natural_white: [0.86, 0.85, 0.81]
     glider_blue: [0.09, 0.30, 0.76]
     signal_red: [0.78, 0.10, 0.09]
+  steel_colors:
+    galvanized_zinc: [0.58, 0.60, 0.62]
+    weathered_steel: [0.42, 0.43, 0.45]
+    greased_wire: [0.28, 0.29, 0.30]
 
 classes:
   # 50% negative (35% intact + 15% splice_ok), 50% positive across 4 defect classes
@@ -91,9 +128,9 @@ classes:
 world:
   meadow_size_m: 50.0
   meadow_distance_m_range: [2.2, 5.8]
-  grass_tuft_count: 900
-  horizon_tree_count: 18
-  wind_speed_m_s_range: [0.5, 5.5]
+  grass_tuft_count: 1400
+  horizon_tree_count: 22
+  wind_speed_m_s_range: [0.8, 6.0]
   sun_elevation_deg_range: [12.0, 65.0]
   sun_azimuth_deg_range: [0.0, 360.0]
   air_density_range: [0.8, 2.2]
