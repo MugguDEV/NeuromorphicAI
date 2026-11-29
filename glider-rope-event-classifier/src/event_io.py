@@ -308,6 +308,51 @@ def load_prophesee_dat(
     return EventArray(x=x, y=y, t=t, p=p, width=w, height=h).sorted_by_time()
 
 
+def save_prophesee_dat(
+    path: str | Path,
+    events: EventArray,
+    comment: str = "Simulated Prophesee EVK3 IMX636 CD events",
+) -> Path:
+    """
+    Vectorized pure-Python writer for Prophesee `.dat` (EVT CD v2 binary) files.
+    Compatible with Prophesee Metavision Studio / OpenEB tools and `load_prophesee_dat`.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ev = events.sorted_by_time()
+
+    if len(ev) > 0 and int(ev.t[0]) < 0:
+        t_shifted = ev.t - int(ev.t[0])
+    else:
+        t_shifted = ev.t
+
+    header = (
+        f"% Data file containing CD events.\n"
+        f"% {comment}\n"
+        f"% Version 2\n"
+        f"% Width {int(ev.width)}\n"
+        f"% Height {int(ev.height)}\n"
+    ).encode("ascii")
+
+    with open(path, "wb") as f:
+        f.write(header)
+        # 2-byte binary descriptor: ev_type = 0x00 (CD Event2d), ev_size = 8 bytes
+        f.write(bytes([0x00, 0x08]))
+        if len(ev) > 0:
+            t_u32 = np.clip(t_shifted, 0, np.iinfo(np.uint32).max).astype("<u4")
+            packed = (
+                (ev.x.astype(np.uint32) & np.uint32(0x3FFF))
+                | ((ev.y.astype(np.uint32) & np.uint32(0x3FFF)) << np.uint32(14))
+                | ((ev.p.astype(np.uint32) & np.uint32(0x1)) << np.uint32(28))
+            ).astype("<u4")
+            body = np.empty((len(ev), 2), dtype="<u4")
+            body[:, 0] = t_u32
+            body[:, 1] = packed
+            body.tofile(f)
+
+    return path
+
+
 def load_prophesee_raw(
     path: str | Path,
     width: int | None = None,
@@ -461,7 +506,7 @@ def save_events(
     events: EventArray,
     metadata: dict[str, Any] | None = None,
 ) -> Path:
-    """Save events by file extension (.h5/.hdf5, .npz, .csv)."""
+    """Save events by file extension (.h5/.hdf5, .npz, .csv, .dat)."""
     path = Path(path)
     ext = path.suffix.lower()
     if ext in {".h5", ".hdf5"}:
@@ -470,4 +515,6 @@ def save_events(
         return save_events_npz(path, events)
     if ext == ".csv":
         return save_events_csv(path, events)
+    if ext == ".dat":
+        return save_prophesee_dat(path, events)
     raise ValueError(f"Unsupported output extension '{ext}' for {path}")
