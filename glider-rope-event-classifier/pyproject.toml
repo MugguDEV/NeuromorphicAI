@@ -21,5 +21,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+blender = ["OpenEXR>=3.2"]
 inivation = ["aedat>=2.0"]
-dev = ["pytest>=7.0"]
+dev = ["pytest>=7.0", "OpenEXR>=3.2"]
+
+[tool.setuptools.packages.find]
+include = ["src*", "blender_sim*"]

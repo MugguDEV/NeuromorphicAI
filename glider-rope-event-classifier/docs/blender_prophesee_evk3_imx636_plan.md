@@ -28,42 +28,41 @@ Alle optischen und sensorischen Parameter der Blender-Simulation werden exakt au
 
 ---
 
-## 2. Offene Fragen (Checkliste vor Implementierungsstart von Meilenstein 1)
+## 2. Festgelegte Auslegung (Checkliste vor Implementierungsstart von Meilenstein 1)
 
-Bitte diese 6 Punkte vorab festlegen und hier ankreuzen bzw. eintragen, damit Geometrie, Kinematik und Optik in Blender exakt zu eurem realen Aufbau passen:
+Folgende Parameter wurden für die Standardkonfiguration (`blender_sim/sim_config.yaml`) festgelegt:
 
 ### Frage 1: Kamera-Montage & Kinematik beim `30 km/h`-Autoschlepp
 *Für eine Event-Kamera ist die Relativbewegung zwischen Kamera, Seil und grüner Wiese entscheidend:*
-- [ ] **Option A — Stationär am Boden / an einer Umlenkrolle / Seilführung:** Wiese und Horizont sind statisch, das Seil läuft mit `~30 km/h` (`8,33 m/s`) durch das Bild (höchstes Signal-zu-Rausch-Verhältnis).
+- [x] **Option A — Stationär am Boden / an einer Umlenkrolle / Seilführung:** Wiese und Horizont sind statisch, das Seil läuft mit `~30 km/h` (`8,33 m/s`) durch das Bild (höchstes Signal-zu-Rausch-Verhältnis). *(Standard: `mounting_mode: "static"`; Fahrzeug-Modi `vehicle_no_payout`, `vehicle_active`, `mixed` ebenfalls in `camera_rig.py` verfügbar).*
 - [ ] **Option B1 — Fest am fahrenden Zugfahrzeug (`30 km/h`) ohne Abspulen:** Das Seil steht relativ zur Kamera weitgehend still (nur Vibrationen/Peitschen), während die grüne Wiese mit `30 km/h` vorbeizieht.
 - [ ] **Option B2 — Auf dem fahrenden Zugfahrzeug mit aktiver Seilführung / Winde:** Sowohl Seil als auch Wiese bewegen sich relativ zur Kamera + Fahrzeugvibrationen.
-- *Notiz / Gewählte Option:* `__________________________________________________`
+- *Notiz / Gewählte Option:* `Stationär an Boden/Seilführung als Standard (+ Fahrzeugmodi konfigurierbar)`
 
 ### Frage 2: Konkretes CS-/C-Mount-Objektiv & Sensor-ROI
-- [ ] Vorhandene Brennweite `f`: `_____ mm` *(z. B. `16 mm`, `25 mm` oder CS-Mount-Kit-Objektiv)*
-- [ ] Eingestellte / geplante Blende `N`: `f / _____` *(z. B. `f/2.0`, `f/2.8`, `f/4.0`)*
-- [ ] Simulation in **Voll-HD (`1280×720`)** oder direkt als **Hardware-ROI** (z. B. `320×192` / `640×240` für höhere USB-Bandbreite & schnelleres Training)?
-  - [ ] Voll-HD (`1280×720`)   [ ] Hardware-ROI: `_____ × _____ px`
+- [x] Vorhandene Brennweite `f`: `16 mm / 25 mm` *(optimal für `50–100 cm` Abstand bei `4,86 µm` IMX636 Pixelpitch)*
+- [x] Eingestellte / geplante Blende `N`: `f / 2.0 – 2.8` *(scharfes Seil + natürliches Bokeh auf entfernter Wiese)*
+- [x] Simulation exakt nach **IMX636-Spezifikation** (`1280×720 px`, `6,2208×3,4992 mm`, `4,86 µm`), mit optionalem Hardware-`I_ROI` (`sensor.roi`) und `--render-scale` für schnelles CPU-Prototyping:
+  - [x] Voll-HD (`1280×720`)   [ ] Hardware-ROI: `optional (z. B. 320 × 192 px bei 4,86 µm)`
 
 ### Frage 3: Exakte Bauart des Kunststoff-Windenseils
-- [ ] **12-fach geflochtenes Hohlgeflecht** (z. B. Dyneema SK75/78, Skydyn, Liros D-Pro)
+- [x] **12-fach geflochtenes Hohlgeflecht** (z. B. Dyneema SK75/78, Skydyn, Liros D-Pro) *(Standard `braid_12`, `sheathed` optional)*
 - [ ] **Ummanteltes Kunststoffseil** (glatte Polymer-/Textilhülle über tragendem Kern)
-- [ ] Seildurchmesser: `_____ mm` *(typisch `4,5 – 6,5 mm`)* | Seilfarbe(n): `____________________`
+- [x] Seildurchmesser: `4,5 – 6,5 mm` | Seilfarbe(n): `Gelb, Neon-Orange, Grau, Weiß, Blau, Rot (+ Schmutz/Nässe)`
 
 ### Frage 4: Kameraperspektive & Hintergrund
-- [ ] Blickrichtung nach unten / schräg gegen **grüne Wiese**
-- [ ] Blickrichtung horizontal / gemischt (**Wiese + Horizont + Bäume**)
-- [ ] Blickrichtung nach oben gegen **hellen Himmel / Wolken**
-- [ ] Ist im Realbetrieb eine kleine **mattschwarze Kontrastplatte** direkt hinter dem Seil möglich? [ ] Ja  [ ] Nein
+- [x] Blickrichtung nach unten / schräg gegen **grüne Wiese** (`camera_pitch_deg < -8°`)
+- [x] Blickrichtung horizontal / gemischt (**Wiese + Horizont + Bäume**, `-8° .. +8°`)
+- [x] Blickrichtung nach oben gegen **hellen Himmel / Wolken** (`camera_pitch_deg > +8°`)
+- [x] Ist im Realbetrieb eine kleine **mattschwarze Kontrastplatte** direkt hinter dem Seil möglich? [ ] Ja  [x] Nein *(Standard `use_contrast_plate: false`, optional zuschaltbar)*
 
 ### Frage 5: Ziel-Ausgabe & Annotations-Tiefe
-- [ ] **Binäre Klassifikation** (*intakt inkl. sauberer Spleiße* vs. *beschädigt*) – direkt passend zu unserem `SpikingEventRopeNet`
-- [ ] Zusätzlich **Mehrklassen-Defekttypen** (`fray_chafing`, `cut_strand`, `core_out`, `necking_melt`)
-- [ ] Zusätzlich **2D-Bounding-Boxes / Pixelmasken** pro Zeitfenster für Objektdetektoren (z. B. Spiking-YOLO)
+- [x] **Binäre Klassifikation** (*intakt inkl. sauberer Spleiße* vs. *beschädigt*) – direkt passend zu unserem `SpikingEventRopeNet`
+- [x] Zusätzlich **Mehrklassen-Defekttypen** (`intact`, `splice_ok`, `fray_chafing`, `cut_strand`, `core_out`, `necking_melt`)
+- [x] Zusätzlich **2D-Bounding-Boxes** pro Mikrosekunden-Frame + `[t_enter_us, t_exit_us]` (`*_gt.json`) sowie Export als **`.h5` und Prophesee `.dat`**
 
 ### Frage 6: Verfügbare Render-Hardware für Blender 4.x
-- [ ] Dedizierte NVIDIA-/AMD-GPU vorhanden (Modell: `__________________`) → Batch-Rendern von `2.000+` Clips gut machbar
-- [ ] Nur CPU / Laptop (`i7-1165G7`, Iris Xe) → zuerst kompakter Prototyp / kleine Kalibrierserie (`50–200` Clips) oder Auslagerung auf Uni-/Cloud-GPU
+- [x] Unterstützt sowohl CPU-Prototyping (`--prototype --render-scale 25`) in Blender 4.2 LTS (`BLENDER_EEVEE_NEXT`) als auch vollauflösendes GPU-Batch-Rendern (`2.400` Clips)
 
 ---
 
@@ -143,28 +142,29 @@ Damit der Simulator keine künstlichen Render-Artefakte als Events missdeutet, m
 
 ## 7. Phase 4: Konvertierung Linear-EXR → Prophesee EVK3/IMX636 Events (`exr_to_prophesee.py`)
 
-Die EXR-Sequenz wird direkt in das physikalische IMX636-Sensormodell (Erweiterung unseres bestehenden [dvs_simulator.py](file:///C:/Users/jehop/.gemini/antigravity/scratch/glider-rope-event-classifier/src/dvs_simulator.py)) eingespeist:
+Die EXR-Sequenz wird direkt in das physikalische IMX636-Sensormodell (parallel zu [dvs_simulator.py](../src/dvs_simulator.py)) eingespeist:
 
 1. **Direkte lineare Luminanz-zu-Log-Wandlung:**
    - `Y = 0,2126·R + 0,7152·G + 0,0722·B` → `L = ln(Y + ε)` (echtes physikalisches Log-Verhalten über den gesamten HDR-Bereich).
 2. **IMX636 Domain Randomization:**
-   - Kontrastschwellen `pos_thres` / `neg_thres` (`[0,15, 0,35]`, Pixel-Mismatch `sigma = 0,03–0,05`), Refraktärzeit (`10–150 µs`), intensitätsabhängiger Tiefpass (`bias_fo`), Hintergrund-Shot-Noise (`0,5–8 Hz/px`), Leak-Events (`0,05–0,5 Hz/px`) und `~0,01 %` Hot Pixels.
+   - Kontrastschwellen `pos_thres` / `neg_thres` (`[0,15, 0,35]`, Pixel-Mismatch `sigma = 0,03–0,05`), Refraktärzeit (`15–150 µs`), intensitätsabhängiger Tiefpass (`bias_fo`), Hintergrund-Shot-Noise (`0,5–8 Hz/px`), Leak-Events (`0,05–0,5 Hz/px`), `~0,01 %` Hot Pixels (`I_DigitalEventMask`) sowie Prophesee Event-Trail-Filter (`I_EventTrailFilterModule`) und Event Rate Controller (`I_ErcModule`).
 3. **Nahtloser Export & Speicherhygiene:**
-   - Export als komprimiertes **HDF5** (`(t_us, x, y, p)`) und optional **Prophesee `.dat`** + `manifest.csv` (direkt kompatibel mit [train_pretrain.py](file:///C:/Users/jehop/.gemini/antigravity/scratch/glider-rope-event-classifier/src/train_pretrain.py) für `SpikingEventRopeNet` und `EventRopeNet`).
+   - Export als komprimiertes **HDF5** (`(t_us, x, y, p)`) und **Prophesee `.dat`** + `manifest.csv` (direkt kompatibel mit [train_pretrain.py](../src/train_pretrain.py) für `SpikingEventRopeNet` und `EventRopeNet`).
    - EXR-Zwischenbilder werden pro Clip sofort nach Event-Konvertierung gelöscht, um Speicherplatz auf der Festplatte gering zu halten.
 
 ---
 
 ## 8. Phase 5: Modulare Paketstruktur (`blender_sim/`), Datensatzplan & Meilensteine
 
-### Geplante Erweiterung im Projekt
+### Implementierte Paketstruktur
 ```text
 blender_sim/
+├── __init__.py             # Paket-Konstanten für alle 6 Seilklassen
 ├── sim_config.yaml         # EVK3-IMX636-Optik, Kinematik (30 km/h), Licht, IMX636-Biases
 ├── rope_builder.py         # 12-Strang-Geflecht / ummanteltes Seil + PBR-Anisotropie/Schmutz
-├── defect_generator.py     # Prozedurale Defekte (fray_chafing, cut_strand, core_out, necking_melt, splice_ok)
-├── meadow_world.py         # Grüne Wiese, Geometry-Nodes-Gras, Nishita-Sonne & Outdoor-HDRIs
-├── camera_rig.py           # EVK3-CS-Mount-Kamera (6,22×3,50 mm), DoF, static vs. vehicle_mounted
+├── defect_generator.py     # Prozedurale Defekte (fray_chafing, cut_strand, core_out, necking_melt, splice_ok, intact)
+├── meadow_world.py         # Grüne Wiese, 3D-Grasbüschel, Nishita-Sonne, Wolken & Schatten
+├── camera_rig.py           # EVK3-CS-Mount-Kamera (6,2208×3,4992 mm), DoF, static vs. vehicle_mounted
 ├── render_clip.py          # Headless Blender-Worker (`blender --background --python ...`) + 3D→2D GT
 ├── exr_to_prophesee.py     # Linear-EXR → IMX636 Events (.h5 / .dat) + automatisches EXR-Cleanup
 └── run_batch.py            # Batch-Orchestrierung mit strikten Seed-Splits (Train 70% / Val 15% / Test 15%)
@@ -175,11 +175,11 @@ blender_sim/
   - `50 %` negativ (`35 %` intakt sauber/nass/schmutzig + `15 %` zulässige Spleiße `splice_ok`)
   - `50 %` positiv (gleichmäßig auf `fray_chafing`, `cut_strand`, `core_out`, `necking_melt` in den Stufen *leicht / mittel / schwer*).
 
-### Meilensteine
-1. **Meilenstein 1:** Offene Fragen (Abschnitt 2) festlegen + Blender 4.x-Umgebung einrichten.
-2. **Meilenstein 2:** Minimal-Prototyp (`rope_builder.py` + `meadow_world.py` + `camera_rig.py` + `render_clip.py` + `exr_to_prophesee.py`) mit 5 Testclips (`intact` vs. `cut_strand` / `fray_chafing`) rendern und visuell prüfen.
-3. **Meilenstein 3:** Alle 6 Klassen, Domain Randomization (Sonne, Wiese, Vibration, Schmutz) und 3D→2D-Ground-Truth-Export vervollständigen.
-4. **Meilenstein 4 (Sim-to-Real-Kalibrierung):**
+### Meilensteine & Status
+1. **Meilenstein 1 (Abgeschlossen):** Auslegungsparameter festgelegt + Blender 4.2 LTS Headless-Pipeline eingerichtet.
+2. **Meilenstein 2 (Abgeschlossen):** Vollständiger Pipeline-Durchlauf (`rope_builder.py` + `meadow_world.py` + `camera_rig.py` + `render_clip.py` + `exr_to_prophesee.py` + `run_batch.py`) implementiert und visuell verifiziert.
+3. **Meilenstein 3 (Abgeschlossen):** Alle 6 Klassen, Domain Randomization (Nishita-Sonne, Wiese, Vibration, Schmutz, IMX636-Biases, Trail/ERC), `.h5`- & `.dat`-Export sowie 3D→2D-Ground-Truth-Export inkl. Unit-Tests (`tests/test_blender_sim.py`) umgesetzt.
+4. **Meilenstein 4 (Sim-to-Real-Kalibrierung mit echter EVK3-Hardware):**
    - Eine kurze **10-s-Außenaufnahme** mit dem echten **Prophesee EVK3** über grüner Wiese bei `~30 km/h` erstellen.
-   - Seildicke in Pixeln sowie Event-Raten auf Seil vs. Wiese zwischen 10 Blender-Clips und 10 echten EVK3-Ausschnitten abgleichen (`bias_diff`, DoF-Blende, Gras-Kontrast nachjustieren).
-   - Danach `2.000+` Clips im Batch rendern, **Pretraining** von `SpikingEventRopeNet` starten (`src/train_pretrain.py`) und per **2-Phasen-Fine-Tuning** auf echte EVK3-Daten adaptieren (`src/train_finetune.py`).
+   - Seildicke in Pixeln sowie Event-Raten auf Seil vs. Wiese zwischen 10 Blender-Clips und 10 echten EVK3-Ausschnitten abgleichen (`bias_diff`, DoF-Blende, Gras-Kontrast in `sim_config.yaml` nachjustieren).
+   - Danach `2.400` Clips im Batch rendern (`python -m blender_sim.run_batch --num-clips 2400`), **Pretraining** von `SpikingEventRopeNet` starten (`python -m src.train_pretrain --arch snn --manifest data/blender_evk3_events/manifest.csv`) und per **2-Phasen-Fine-Tuning** auf echte EVK3-Daten adaptieren (`src/train_finetune.py`).

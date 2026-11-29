@@ -21,11 +21,21 @@ Das System arbeitet zweistufig:
 
 ```text
 glider-rope-event-classifier/
+├── blender_sim/
+│   ├── sim_config.yaml                # Prophesee EVK3 (IMX636) Optik-, 30-km/h-Kinematik- & Bias-Konfiguration
+│   ├── rope_builder.py                # Prozedurales 3D-12-Strang-Dyneema-Geflecht + PBR-Anisotropie/Schmutz
+│   ├── defect_generator.py            # Alle 6 Klassen (intact, splice_ok, fray_chafing, cut_strand, core_out, necking_melt)
+│   ├── meadow_world.py                # Nishita-Sonnenlicht, 50x50m-Flugplatzwiese, 3D-Gras & Horizont
+│   ├── camera_rig.py                  # EVK3 CS-Mount-Kamera (6,2208x3,4992 mm, 4,86 µm), DoF & Kinematik
+│   ├── render_clip.py                 # Headless Blender-4.x-Renderer (Linear OpenEXR HDR + 3D->2D BBox GT)
+│   ├── exr_to_prophesee.py            # Linear-EXR -> IMX636 Events (.h5 & Prophesee .dat) + Trail/ERC + Cleanup
+│   └── run_batch.py                   # Batch-Orchestrierung mit leckagefreien Seed-Splits & Diagnose-Grid
 ├── configs/
 │   └── default.yaml                   # Zentrale Konfiguration (model.arch: "snn", DVS-Physik, Training)
 ├── data/
 │   ├── raw_mendeley/                  # Heruntergeladene Mendeley-Defect-ZIPs (extra.zip, Strand Coreout.zip)
 │   ├── synthetic_events/              # Generierte v2e-kompatible .h5-Clips + manifest.csv
+│   ├── blender_evk3_events/           # Aus Blender 4.x generierte EVK3-IMX636-Clips (.h5, .dat, *_gt.json, manifest.csv)
 │   ├── real_events/                   # Zielordner für eure eigenen echten Event-Aufnahmen (intact/ & damaged/)
 │   └── real_events_demo/              # Domänenverschobenes 160x120 Demo-Testset + kontinuierlicher Stream
 ├── outputs/
@@ -51,7 +61,8 @@ glider-rope-event-classifier/
 │   ├── evaluate.py                    # Evaluierung, Sparsity/SOPs, CPU-Latenz, Grad-CAM & SNN-Diagnostik
 │   └── infer_stream.py                # Sliding Constant-Event-Count (CEC) Stream-Inferenz
 └── tests/
-    └── test_pipeline.py               # Unit-, Physik- & SNN-Surrogate-Tests
+    ├── test_pipeline.py               # Unit-, Physik- & SNN-Surrogate-Tests
+    └── test_blender_sim.py            # EVK3-IMX636-Optik-, 6-Klassen-, HDR-Event- & .dat-Tests
 ```
 
 ---
@@ -104,9 +115,9 @@ Im Aalborg-Datensatz (`by9wy6fxsr` v2) sind `Strand Coreout`-Aufnahmen im Rohbil
 
 ## Pipeline ausführen
 
-### 1. Unit-, Physik- & SNN-Tests
+### 1. Unit-, Physik-, Blender- & SNN-Tests
 ```powershell
-python -m unittest tests/test_pipeline.py -v
+python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 ### 2. Mendeley-Daten prüfen & synthetischen Datensatz generieren
@@ -115,13 +126,27 @@ python -m src.data_acquisition --skip-download
 python -m src.generate_dataset
 ```
 
-### 3. SNN-Pretraining (lokal auf CPU oder automatisch auf GPU / Google Colab)
+### 3. Blender 4.x Prophesee EVK3 (IMX636) 3D-Simulation (`blender_sim/`)
+Erzeugt physikalisch kalibrierte 3D-Tageslicht-Wiesen-Aufnahmen (12-Strang-Dyneema-Geflecht bei `~30 km/h`, Linear-OpenEXR HDR ohne Motion Blur via `BLENDER_EEVEE_NEXT`, 3D→2D-Ground-Truth-Bounding-Boxes `*_gt.json`, `.h5` & Prophesee `.dat`):
+
+```powershell
+# Schneller 6-Klassen-Prototyp (intact, splice_ok, fray_chafing, cut_strand, core_out, necking_melt)
+python -m blender_sim.run_batch --prototype --render-scale 25 --num-frames 12 --taa-samples 4
+
+# Vollständiger EVK3-Datensatz (z. B. 2.400 Clips mit strikten Train/Val/Test-Seed-Splits)
+python -m blender_sim.run_batch --num-clips 2400
+
+# Direktes SNN-Pretraining auf dem Blender-EVK3-Manifest
+python -m src.train_pretrain --arch snn --manifest data/blender_evk3_events/manifest.csv
+```
+
+### 4. SNN-Pretraining (lokal auf CPU oder automatisch auf GPU / Google Colab)
 ```powershell
 python -m src.train_pretrain --arch snn
 ```
 *(Optional als Vergleich: `python -m src.train_pretrain --arch cnn`)*
 
-### 4. Evaluierung (inkl. Sparsity, SOPs, Spiking Grad-CAM & Spike-Diagnostik) & Stream-Inferenz
+### 5. Evaluierung (inkl. Sparsity, SOPs, Spiking Grad-CAM & Spike-Diagnostik) & Stream-Inferenz
 ```powershell
 python scripts/create_dummy_real_dataset.py
 python -m src.train_finetune --pretrained outputs/checkpoints/snn_pretrained_best.pt --data-dir data/real_events_demo --out outputs/checkpoints/snn_finetuned_demo_best.pt
