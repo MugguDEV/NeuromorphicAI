@@ -1,0 +1,76 @@
+seed: 42
+
+paths:
+  normal_zip: "C:/Users/jehop/Downloads/normal.zip"
+  mendeley_dir: "data/raw_mendeley"
+  synthetic_dir: "data/synthetic_events"
+  real_dir: "data/real_events"
+  outputs_dir: "outputs"
+
+sensor:
+  width: 128
+  height: 96
+
+motion:
+  num_frames: 28
+  duration_ms: 40.0
+  target_rope_frac_range: [0.58, 0.78]
+  shift_sensor_px_range: [20.0, 34.0]
+  vertical_jitter_px: 10.0
+  rotation_deg: 4.0
+  brightness_jitter: 0.25
+  contrast_jitter: 0.25
+  bg_noise_std: 4.0
+
+dvs:
+  pos_thres_range: [0.16, 0.28]
+  neg_thres_range: [0.16, 0.28]
+  sigma_thres: 0.03
+  lin_log_threshold: 20.0
+  cutoff_hz_range: [0.0, 200.0]
+  refractory_us: 100
+  shot_noise_rate_hz_range: [0.2, 3.0]
+  leak_rate_hz_range: [0.05, 0.5]
+
+representation:
+  mode: "voxel_plus_hist"
+  num_bins: 5
+  cec_window_events: 8000
+  cec_stride_events: 4000
+
+dataset:
+  max_samples_per_class: 480
+  include_extra: false
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+  guard_gap: 5
+  num_workers: 4
+
+model:
+  arch: "snn"
+  snn_steps: 6
+  snn_v_threshold: 1.0
+  snn_init_tau: 2.0
+  snn_atan_alpha: 2.0
+  snn_tet_weight: 0.5
+  snn_binary_input: false
+
+pretrain:
+  epochs: 22
+  batch_size: 24
+  lr: 0.002
+  weight_decay: 0.0001
+  label_smoothing: 0.05
+  min_recall_target: 0.95
+  dropout: 0.25
+  width_mult: 1.0
+
+finetune:
+  freeze_epochs: 5
+  unfreeze_epochs: 15
+  head_lr: 0.001
+  backbone_lr: 0.0001
+  batch_size: 16
+  weight_decay: 0.0001
+  min_recall_target: 0.95

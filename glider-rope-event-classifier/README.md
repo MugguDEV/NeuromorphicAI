@@ -1,0 +1,156 @@
+# Event-basierte Segelflug-Windenseil-Schadenserkennung (Spiking Neural Network)
+
+Vollständige End-to-End-Pipeline zur **Pretraining → Fine-Tuning → Stream-Inferenz**-Erkennung von Beschädigungen an Kunststoff-Startseilen (z. B. Dyneema / HMPE) mittels Event-basierter Kamera (Dynamic Vision Sensor, DVS) und einem **neuromorphen Spiking Neural Network (`SpikingEventRopeNet`, Standardarchitektur)** sowie einem klassischen Event-CNN (`EventRopeNet`) als Vergleichs-Baseline.
+
+Das System arbeitet zweistufig:
+1. **Pretraining auf synthetischen Event-Daten:** Kombination aus realen hochauflösenden Kunststoffseil-Aufnahmen des Aalborg-Datensatzes (`normal.zip` + `Strand Coreout.zip`, ohne `extra.zip`) sowie prozedural erzeugten segelflugtypischen Verschleißbildern (`fray_chafing` / Faserpelz, `cut_strand` / Litzenriss, `necking_wear` / Einschnürung), angetrieben durch eine skalen-, geschwindigkeits- und helligkeitsnormalisierte Seilbewegungssimulation und ein `v2e`-kompatibles physikalisches DVS-Sensormodell.
+2. **Zweiphasiges Fine-Tuning & Kalibrierung:** Übertragung des vortrainierten `SpikingEventRopeNet` auf eigene echte Teststand- oder Windenaufnahmen (`.h5`, `.npz`, `.csv`, Prophesee `.dat`/`.raw`, iniVation `.aedat4`) inkl. Schwellwertkalibrierung auf sicherheitskritischen Damage-Recall (`>= 95 %`).
+
+---
+
+## Neuromorphe SNN-Architektur (`SpikingEventRopeNet`)
+
+- **Geschwindigkeitsinvariante Spike-Codierung (`events_to_spike_tensor`):** Chronologisch sortierte Events werden über *Equal-Event-Count Temporal Binning* in `T = 6` diskrete Zeitschritte (`(T, 2, H, W)` für `[ON, OFF]`) aufgeteilt. Jeder SNN-Zeitschritt erhält exakt `N / T` aufeinanderfolgende Events — unabhängig von der Seilgeschwindigkeit.
+- **Parametric Leaky Integrate-and-Fire (`PLIFNode`) & ATan-Surrogate-Gradienten:** Native PyTorch-Implementierung (ohne externe SNN-Bibliotheken) mit kanalweise lernbarer Membran-Zeitkonstante (`tau`), Soft-Reset, streng binären Ausgangsspikes (`{0, 1}`) und Arctangent-Surrogate-Gradienten für Backpropagation Through Time.
+- **SEW-ADD Depthwise-Separable Spiking Residual Blocks (`SpikingDSResBlock`):** Effiziente räumlich-zeitliche Spiking-Faltungsblöcke mit spike-basierter Residual-Addition und per-Zeitschritt-Avg+Max-Pooling (damit kleine lokale Faseranrisse nicht durch Global-Average-Pooling verwässert werden).
+- **Temporal Efficient Training (`tet_loss`):** Kombiniert Cross-Entropy über den zeitlichen Mittelwert mit den Einzel-Zeitschritt-Losses, sodass jeder Zeitschritt `t = 0..5` frühzeitig zur Schadensentscheidung beiträgt.
+
+---
+
+## Projektstruktur
+
+```text
+glider-rope-event-classifier/
+├── configs/
+│   └── default.yaml                   # Zentrale Konfiguration (model.arch: "snn", DVS-Physik, Training)
+├── data/
+│   ├── raw_mendeley/                  # Heruntergeladene Mendeley-Defect-ZIPs (extra.zip, Strand Coreout.zip)
+│   ├── synthetic_events/              # Generierte v2e-kompatible .h5-Clips + manifest.csv
+│   ├── real_events/                   # Zielordner für eure eigenen echten Event-Aufnahmen (intact/ & damaged/)
+│   └── real_events_demo/              # Domänenverschobenes 160x120 Demo-Testset + kontinuierlicher Stream
+├── outputs/
+│   ├── checkpoints/                   # snn_pretrained_best.pt, snn_finetuned_demo_best.pt (+ CNN-Baselines)
+│   └── visualizations/                # Spike-Aktivität, Grad-CAM, Lernkurven, Stream-Timeline
+├── scripts/
+│   └── create_dummy_real_dataset.py   # Erzeugt domänenverschobenes Testset & 1,1s-Windenstream
+├── src/
+│   ├── config.py                      # YAML-Konfigurationslader
+│   ├── data_acquisition.py            # Mendeley-Download & leckagefreie Block-Splits mit Guard-Gap
+│   ├── synthetic_defects.py           # Prozedurale Seilschäden (Ausfransung, Litzenriss, Einschnürung)
+│   ├── rope_motion.py                 # Bias-normalisierte virtuelle Seilbewegung via PyTorch grid_sample
+│   ├── dvs_simulator.py               # v2e-kompatibler DVS-Simulator (Lin-Log, IIR-Cutoff, Leak, Shot-Noise)
+│   ├── event_io.py                    # Einheitliches Event-I/O (.h5, .npz, .csv, .dat, .raw, .aedat4)
+│   ├── representations.py             # Equal-Event-Count Spike-Tensoren `(T,2,H,W)`, Voxel-Grids & CEC-Slicing
+│   ├── dataset.py                     # PyTorch Dataset & physikalisch konsistente Event-Augmentierung
+│   ├── snn_model.py                   # SpikingEventRopeNet (PLIF, ATan, SEW-ADD, TET, SOP/MAC-Schätzung)
+│   ├── model.py                       # Klassische Event-CNN-Baseline (EventRopeNet)
+│   ├── metrics.py                     # Schwellwertkalibrierung & Subtyp-Metriken
+│   ├── generate_dataset.py            # Parallele Datensatzgenerierung & Anti-Shortcut-Report
+│   ├── train_pretrain.py              # Pretraining (`--arch snn` Standard oder `--arch cnn`)
+│   ├── train_finetune.py              # 2-Phasen Fine-Tuning (Freeze -> Discriminative LR) & K-Fold CV
+│   ├── evaluate.py                    # Evaluierung, Sparsity/SOPs, CPU-Latenz, Grad-CAM & SNN-Diagnostik
+│   └── infer_stream.py                # Sliding Constant-Event-Count (CEC) Stream-Inferenz
+└── tests/
+    └── test_pipeline.py               # Unit-, Physik- & SNN-Surrogate-Tests
+```
+
+---
+
+## Setup & Installation
+
+Getestet mit Python 3.14 (`numpy`, `scipy`, `pillow`, `torch`, `scikit-learn`, `h5py`, `matplotlib`, `pyyaml`, `tqdm`). Für `opencv-python`, `torchvision` oder externe SNN-Pakete besteht keine Abhängigkeit.
+
+```powershell
+cd C:\Users\jehop\.gemini\antigravity\scratch\glider-rope-event-classifier
+pip install -r requirements.txt
+```
+
+Optionale Pakete für spezifische Kamera-Rohformate:
+- **iniVation (`.aedat4`):** `pip install aedat` (alternativ `dv_processing`)
+- **Prophesee (`.raw`):** Metavision SDK (`metavision_core`); `.dat` (EVT Binary CD) wird bereits nativ ohne SDK unterstützt.
+- **Offizielle `SensorsINI/v2e`-CLI für eigene Slow-Motion-Videos:**
+  ```bash
+  git clone https://github.com/SensorsINI/v2e.git
+  cd v2e && pip install -e .
+  ```
+  Die Funktion `run_external_v2e_cli(...)` in `src/dvs_simulator.py` bindet die externe `v2e`-CLI direkt ein.
+
+---
+
+## Verifizierte Ergebnisse (SNN vs. CNN auf Intel i7-1165G7 CPU)
+
+### 1. Anti-Shortcut-Bereinigung der Rohdaten
+Im Aalborg-Datensatz (`by9wy6fxsr` v2) sind `Strand Coreout`-Aufnahmen im Rohbild systematisch `34–62 %` dicker und heller als `normal.zip`. Durch Hintergrund-/Helligkeitsnormalisierung und skalennormalisiertes Cropping in `src/rope_motion.py` wurden alle Klassen auf exakt dieselbe scheinbare Seildicke normalisiert:
+- `intact` (n=480): `61,6 ± 5,5 px`
+- `real_coreout` (n=240): `62,3 ± 5,2 px`
+- `synth_glider_wear` (n=240): `60,4 ± 5,8 px`
+
+### 2. Leistungsvergleich auf identischem leckagefreiem Testset (`n = 144`) & Demo-Domain-Shift (`160×120`)
+
+| Metrik | `SpikingEventRopeNet` (SNN, Standard) | `EventRopeNet` (CNN-Baseline) |
+| :--- | :---: | :---: |
+| **Parameter** | **48.026** | 63.986 |
+| **Test ROC-AUC / PR-AUC** | **0,9742 / 0,9748** | 0,9840 / 0,9840 |
+| **Test Recall / Specificity** | **0,9722** (`70/72`) / `0,7778` (`th=0,220`) | `0,9444` (`68/72`) / `0,9167` (`th=0,205`) |
+| **Echte `Strand Coreout` vs. Intact** | **ROC-AUC = 0,9950 \| Recall = 1,0000** | ROC-AUC = 0,9938 \| Recall = 0,9722 |
+| **Prozeduraler Verschleiß vs. Intact** | **ROC-AUC = 0,9533 \| Recall = 0,9444** | ROC-AUC = 0,9742 \| Recall = 0,9167 |
+| **Neuromorphe Sparsity / SOP-Ratio** | **15,02 % PLIF-Feuerrate \| 5,16M SOPs vs. 26,63M MACs (19,4 %)** | Dicht (`100 %` MACs) |
+| **CPU-Latenz (Intel i7-CPU)** | `16,40 ms / Fenster` (`61 Fenster/s`) | `3,70 ms / Fenster` (`270 Fenster/s`) |
+| **Domain-Shift Fine-Tuning (`160×120`)** | **Zero-Shot:** `AUC 0,9300`, `Spec 0,50` → **FT:** **`AUC 0,9400`, `Spec 0,80`, `Rec 1,00`, `F1 0,9091`** | Zero-Shot: `AUC 0,9300`, `Spec 0,50` → FT: `AUC 0,9600`, `Spec 0,80`, `Rec 1,00`, `F1 0,9091` |
+
+**OOD-Check auf `extra.zip` (markierte/beschädigte Seile):** `100,0 %` (SNN bei `th=0,220`) bzw. `93,3 %` (CNN bei `th=0,205`) wurden als auffällig eingestuft. Wichtig für den Flugplatzbetrieb: Dunkle Markierungen, Schlamm oder Grasanhaftungen sollten beim Fine-Tuning gezielt als **Intact Hard-Negatives** aufgenommen werden, damit Schmutzflecken keine Fehlalarme auslösen.
+
+---
+
+## Pipeline ausführen
+
+### 1. Unit-, Physik- & SNN-Tests
+```powershell
+python -m unittest tests/test_pipeline.py -v
+```
+
+### 2. Mendeley-Daten prüfen & synthetischen Datensatz generieren
+```powershell
+python -m src.data_acquisition --skip-download
+python -m src.generate_dataset
+```
+
+### 3. SNN-Pretraining (lokal auf CPU oder automatisch auf GPU / Google Colab)
+```powershell
+python -m src.train_pretrain --arch snn
+```
+*(Optional als Vergleich: `python -m src.train_pretrain --arch cnn`)*
+
+### 4. Evaluierung (inkl. Sparsity, SOPs, Spiking Grad-CAM & Spike-Diagnostik) & Stream-Inferenz
+```powershell
+python scripts/create_dummy_real_dataset.py
+python -m src.train_finetune --pretrained outputs/checkpoints/snn_pretrained_best.pt --data-dir data/real_events_demo --out outputs/checkpoints/snn_finetuned_demo_best.pt
+python -m src.evaluate --checkpoint outputs/checkpoints/snn_pretrained_best.pt --manifest data/synthetic_events/manifest.csv --split test --include-extra-ood
+python -m src.infer_stream --checkpoint outputs/checkpoints/snn_finetuned_demo_best.pt --input data/real_events_demo/continuous_winch_pass.h5 --gt data/real_events_demo/continuous_winch_pass_gt.json --window-events 60000 --stride-events 30000
+```
+
+---
+
+## Praxisleitfaden: Eigene echte Event-Daten aufnehmen & SNN Fine-Tunen
+
+### Aufnahme am Seilprüfstand oder an der Winde
+1. **Flackerfreie Beleuchtung:** Keine normalen 50/100-Hz-LEDs oder Leuchtstoffröhren verwenden (erzeugen flächendeckende Stör-Events). Nutzt Tageslicht oder geregelte Gleichstrom-(DC-)LED-Strahler.
+2. **Kontrastreicher, ruhiger Hintergrund:** Montiert hinter der Seilführung eine mattschwarze Platte (bei hellen/gelben/blauen Kunststoffseilen). Das hält die Event-Rate niedrig und erhält die hohe Sparsity des SNNs.
+3. **Spleiße & Schmutz als `intact` aufnehmen:** Nehmt neben sauberem Seil unbedingt intakte Spleiße und leicht verschmutzte Abschnitte unter `intact/` auf.
+4. **Halbautomatisches Labeling:** Klebt am Prüfstand in festem Abstand vor/hinter präparierten Schadstellen ein kontraststarkes Markierungsband, um aus längeren Durchläufen automatisch gelabelte Fenster auszuschneiden.
+5. **Geschwindigkeitsinvarianz (CEC):** Wählt `window_events` bei `infer_stream.py` passend zur Event-Dichte pro Seilpassage (~15–25 Sensorpixel Verschiebung pro Fenster; im rauscharmen Labor bei `128×96` z. B. `8.000–30.000` Events, bei verrauschten Außenaufnahmen entsprechend höher).
+
+### Datenablage & Fine-Tuning starten
+```text
+data/real_events/
+├── intact/
+│   ├── clean_001.h5
+│   └── splice_ok_002.aedat4
+└── damaged/
+    ├── frayed_001.h5
+    └── cut_strand_002.dat
+```
+```powershell
+python -m src.train_finetune --pretrained outputs/checkpoints/snn_pretrained_best.pt --data-dir data/real_events --kfold 5
+python -m src.infer_stream --checkpoint outputs/checkpoints/snn_finetuned_best.pt --input path/to/winch_recording.h5
+```

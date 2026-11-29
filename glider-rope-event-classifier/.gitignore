@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Large local datasets & raw downloads (Mendeley zips, generated HDF5 event streams)
+data/
+
+# Model checkpoints, training logs, and generated demo renders
+outputs/
+
+# Blender temporary / rendered EXR & video frames
+blender_sim/renders/
+*.blend1
+*.exr
+*.h5
+*.hdf5
+*.raw
+*.dat
+*.aedat4
+
+# OS / Editor
+.DS_Store
+Thumbs.db

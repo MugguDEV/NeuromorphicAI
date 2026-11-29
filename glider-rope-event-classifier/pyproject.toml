@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=65.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "glider-rope-event-classifier"
+version = "0.1.0"
+description = "Event-based camera classification pipeline for synthetic glider winch ropes (pretraining with synthetic events + fine-tuning on real event streams)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pillow>=10.0",
+    "torch>=2.1",
+    "scikit-learn>=1.3",
+    "h5py>=3.9",
+    "matplotlib>=3.7",
+    "pyyaml>=6.0",
+    "tqdm>=4.65",
+]
+
+[project.optional-dependencies]
+inivation = ["aedat>=2.0"]
+dev = ["pytest>=7.0"]
