@@ -143,11 +143,23 @@ python -m blender_sim.run_batch --num-clips 2400
 python -m src.train_pretrain --arch snn --manifest data/blender_evk3_events/manifest.csv
 ```
 
-### 4. SNN-Pretraining (lokal auf CPU oder automatisch auf GPU / Google Colab)
+### 4. Training & Modellvergleich (Klassische Event-NNs & SNN)
+Neben dem neuromorphen `SpikingEventRopeNet` (`--arch snn`) unterstützt die gesamte Pipeline (`train_pretrain`, `train_finetune`, `evaluate`, `infer_stream`) alle in der Event-Kamera-Praxis gängigen klassischen Architekturen auf denselben `.h5`/`.dat`-Datensätzen:
+
+- `--arch cnn` (**`EventRopeNet`**): Leichtgewichtiges Depthwise-Separable Residual + SE 2D-CNN (Voxel-Grid / Event-Frame / Time-Surface)
+- `--arch resnet` (**`EventResNet`**): Klassisches ResNet-2D-Event-CNN (Standard-Baseline aus EST / Prophesee-Benchmarks)
+- `--arch convgru` (**`RecurrentEventNet`**): 2D-CNN-Encoder + **ConvGRU** zeitliches Gedächtnis auf `(T, 2, H, W)` Event-Slices (Prophesee RED / E2VID-Paradigma)
+- `--arch vit` (**`EventViTNet`**): Hybrider **Event Vision Transformer** (Conv-Stem + Multi-Head Self-Attention, RVT-inspiriert)
+- `--arch snn` (**`SpikingEventRopeNet`**): Neuromorphes PLIF-Spiking-Neural-Network
+
 ```powershell
-python -m src.train_pretrain --arch snn
+# Einzelnes Modell trainieren (optional mit --rep-mode voxel_plus_hist | voxel_grid | event_frame | time_surface)
+python -m src.train_pretrain --arch convgru --manifest data/blender_evk3_events/manifest.csv
+python -m src.train_pretrain --arch vit --rep-mode time_surface --manifest data/blender_evk3_events/manifest.csv
+
+# Alle klassischen Event-NNs + SNN direkt auf demselben Datensatz vergleichen
+python -m src.benchmark_models --manifest data/blender_evk3_events/manifest.csv --archs cnn resnet convgru vit snn
 ```
-*(Optional als Vergleich: `python -m src.train_pretrain --arch cnn`)*
 
 ### 5. Evaluierung (inkl. Sparsity, SOPs, Spiking Grad-CAM & Spike-Diagnostik) & Stream-Inferenz
 ```powershell

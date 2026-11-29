@@ -34,7 +34,7 @@ from src.metrics import (
 )
 from src.representations import events_to_model_tensor, render_event_preview
 from src.rope_motion import generate_rope_motion_clip, load_image_from_zip
-from src.snn_model import SpikingEventRopeNet, load_checkpoint_model
+from src.snn_model import SpikingEventRopeNet, get_arch_prefix, load_checkpoint_model
 
 
 def compute_gradcam(
@@ -328,7 +328,7 @@ def main() -> None:
     model.to(device)
 
     outputs_dir = resolve_path(cfg, cfg["paths"]["outputs_dir"])
-    prefix = "snn_" if arch == "snn" else ""
+    prefix = get_arch_prefix(arch)
     _save_gradcam_grid(model, samples, cfg, device, outputs_dir / "visualizations" / f"{prefix}gradcam_examples.png")
     if isinstance(model, SpikingEventRopeNet):
         _save_snn_spike_activity(model, loader, samples, cfg, device, outputs_dir / "visualizations" / "snn_spike_activity.png")

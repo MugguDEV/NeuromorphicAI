@@ -26,7 +26,13 @@ from src.metrics import (
     save_confusion_matrix_plot,
     select_device,
 )
-from src.snn_model import SpikingEventRopeNet, build_model, compute_model_loss
+from src.snn_model import (
+    SUPPORTED_ARCHS,
+    SpikingEventRopeNet,
+    build_model,
+    compute_model_loss,
+    get_arch_prefix,
+)
 
 
 def set_seed(seed: int) -> None:
@@ -123,7 +129,7 @@ def train_pretrain(
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
 
     outputs_dir = resolve_path(cfg, cfg["paths"]["outputs_dir"])
-    prefix = "snn_" if arch == "snn" else ""
+    prefix = get_arch_prefix(arch)
     ckpt_path = outputs_dir / "checkpoints" / f"{prefix}pretrained_best.pt"
     ckpt_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -256,10 +262,25 @@ def train_pretrain(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Pretrain SpikingEventRopeNet or EventRopeNet on synthetic events.")
+    parser = argparse.ArgumentParser(
+        description="Pretrain classical Event-NNs (cnn, resnet, convgru, vit) or SNN on event clips."
+    )
     parser.add_argument("--config", type=str, default=None)
     parser.add_argument("--manifest", type=str, default=None)
-    parser.add_argument("--arch", type=str, choices=["snn", "cnn"], default=None, help="Override model architecture")
+    parser.add_argument(
+        "--arch",
+        type=str,
+        choices=list(SUPPORTED_ARCHS),
+        default=None,
+        help="Model architecture: cnn | resnet | convgru | vit | snn",
+    )
+    parser.add_argument(
+        "--rep-mode",
+        type=str,
+        choices=["voxel_plus_hist", "voxel_grid", "event_frame", "time_surface"],
+        default=None,
+        help="Override 2D event representation for cnn/resnet/vit",
+    )
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--device", type=str, default="auto")
     args = parser.parse_args()
@@ -267,6 +288,8 @@ def main() -> None:
     cfg = load_config(args.config)
     if args.arch is not None:
         cfg.setdefault("model", {})["arch"] = args.arch
+    if args.rep_mode is not None:
+        cfg.setdefault("representation", {})["mode"] = args.rep_mode
     manifest = (
         Path(args.manifest)
         if args.manifest

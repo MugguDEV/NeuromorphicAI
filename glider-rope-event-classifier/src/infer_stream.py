@@ -11,7 +11,6 @@ from typing import Any
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 import torch
 
 from src.config import resolve_path
@@ -19,7 +18,7 @@ from src.dataset import project_events_to_sensor
 from src.event_io import load_events
 from src.metrics import select_device
 from src.representations import events_to_model_tensor, slice_constant_event_count
-from src.snn_model import load_checkpoint_model
+from src.snn_model import get_arch_prefix, load_checkpoint_model
 
 
 def run_stream_inference(
@@ -126,7 +125,7 @@ def run_stream_inference(
     ax.legend(loc="upper right")
     plt.tight_layout()
 
-    prefix = "snn_" if arch == "snn" else ""
+    prefix = get_arch_prefix(arch)
     plot_path = viz_dir / f"{prefix}stream_inference_timeline.png"
     plt.savefig(plot_path, dpi=140)
     plt.close(fig)

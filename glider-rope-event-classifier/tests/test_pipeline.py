@@ -276,6 +276,48 @@ class TestEventRopePipeline(unittest.TestCase):
         self.assertGreaterEqual(prob, 0.0)
         self.assertLessEqual(prob, 1.0)
 
+    def test_all_classical_and_snn_architectures_contract(self) -> None:
+        from src.config import load_config
+        from src.representations import events_to_model_tensor
+        from src.snn_model import SUPPORTED_ARCHS, build_model
+
+        rng = np.random.default_rng(123)
+        ev = EventArray(
+            x=rng.integers(0, 128, size=1500, dtype=np.uint16),
+            y=rng.integers(0, 96, size=1500, dtype=np.uint16),
+            t=np.sort(rng.integers(0, 20_000, size=1500, dtype=np.int64)),
+            p=rng.integers(0, 2, size=1500, dtype=np.int8),
+            width=128,
+            height=96,
+        )
+        base_cfg = load_config()
+        for arch in SUPPORTED_ARCHS:
+            cfg = load_config()
+            cfg["model"]["arch"] = arch
+            tensor = events_to_model_tensor(ev, cfg)
+            if arch in {"snn", "convgru"}:
+                self.assertEqual(tensor.shape, (6, 2, 96, 128))
+            else:
+                self.assertEqual(tensor.shape, (7, 96, 128))
+
+            model = build_model(cfg)
+            x = torch.from_numpy(tensor).unsqueeze(0)
+            logits, feat = model.forward_with_features(x)
+            self.assertEqual(tuple(logits.shape), (1, 2))
+            self.assertEqual(feat.ndim, 5 if arch == "snn" else 4)
+
+            model.freeze_backbone()
+            self.assertFalse(any(p.requires_grad for p in model.backbone.parameters()))
+            self.assertTrue(all(p.requires_grad for p in model.head.parameters()))
+            model.unfreeze_backbone()
+            self.assertTrue(all(p.requires_grad for p in model.backbone.parameters()))
+
+            cam, prob = compute_gradcam(model, x[0], target_class=1)
+            self.assertEqual(cam.shape, (96, 128))
+            self.assertGreaterEqual(prob, 0.0)
+            self.assertLessEqual(prob, 1.0)
+        self.assertEqual(base_cfg["model"]["arch"], "snn")
+
 
 if __name__ == "__main__":
     unittest.main()
