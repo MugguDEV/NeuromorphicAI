@@ -1,0 +1,34 @@
+# Python virtual environments
+.venv/
+venv/
+ENV/
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions / Brian2 Cython caches
+*.so
+.cython_cache/
+output/
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# Testing & linting caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# OS / Editor files
+.DS_Store
+.vscode/
+.idea/
