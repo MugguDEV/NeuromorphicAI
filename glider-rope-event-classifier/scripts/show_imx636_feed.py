@@ -35,6 +35,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -1133,7 +1134,426 @@ def parse_args() -> argparse.Namespace:
         default=0,
         help="Optionaler Hardware-Trail-Filter (STC_CUT_TRAIL) in Mikrosekunden (z.B. 10000 gegen Hintergrundrauschen)",
     )
+    parser.add_argument(
+        "--backend",
+        choices=("metavision-viewer", "python"),
+        default="metavision-viewer",
+        help="Kamera-/Aufnahme-Backend: 'metavision-viewer' (Standard: natives C++ metavision_viewer.exe + parallele RGB-Aufnahme) oder 'python' (MTWindow)",
+    )
+    parser.add_argument(
+        "--also-h5",
+        action="store_true",
+        help="Konvertiert nach dem Stoppen einer metavision_viewer-Aufnahme die .raw-Datei zusätzlich automatisch in kompaktes .h5",
+    )
+    parser.add_argument(
+        "--no-rgb-preview",
+        action="store_true",
+        help="Blendet im metavision-viewer-Modus das separate RGB-Vorschaufenster aus (RGB-Kamera nimmt trotzdem parallel auf)",
+    )
+    parser.add_argument(
+        "--serial",
+        default=None,
+        help="Seriennummer der Prophesee-Kamera (für metavision_viewer -s)",
+    )
+    parser.add_argument(
+        "--roi",
+        nargs=4,
+        type=int,
+        default=None,
+        metavar=("X", "Y", "W", "H"),
+        help="Hardware-ROI für metavision_viewer (-r X Y W H)",
+    )
+    parser.add_argument(
+        "--subsampling",
+        nargs=2,
+        type=int,
+        default=None,
+        metavar=("ROW", "COL"),
+        help="Hardware-Subsampling für metavision_viewer (-d ROW COL)",
+    )
+    parser.add_argument(
+        "--biases",
+        default=None,
+        help="Pfad zu einer .bias-Datei für metavision_viewer (-b)",
+    )
+    parser.add_argument(
+        "--camera-config",
+        default=None,
+        help="Pfad zu einer Kamera-Config-JSON für metavision_viewer (-j)",
+    )
+    parser.add_argument(
+        "--output-camera-config",
+        default=None,
+        help="Zielpfad für gespeicherte Kamera-Config-JSON in metavision_viewer",
+    )
     return parser.parse_args()
+
+
+def _find_metavision_viewer() -> Path | None:
+    """Sucht die kompilierte C++ Executable `metavision_viewer.exe`."""
+    openeb_dir = Path(os.environ.get("OPENEB_ROOT", r"D:\Ohm\Fächer\NeuromorpheAI\Projekt\openeb"))
+    candidates = [
+        openeb_dir / "build" / "bin" / "Release" / "metavision_viewer.exe",
+        openeb_dir / "build" / "bin" / "metavision_viewer.exe",
+    ]
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    found = shutil.which("metavision_viewer.exe") or shutil.which("metavision_viewer")
+    return Path(found) if found else None
+
+
+def _convert_raw_to_h5(
+    raw_path: Path,
+    h5_path: Path,
+    args: argparse.Namespace,
+    h5_extra_attrs: dict[str, Any] | None = None,
+) -> tuple[Path, int, int, int, int, int]:
+    """Konvertiert eine aufgenommene .raw-Datei verlustarm ins kompakte HDF5-Format."""
+    resolved = raw_path.resolve()
+    use_rel = (not str(resolved).isascii()) and resolved.exists()
+    prev_cwd = Path.cwd() if use_rel else None
+    rec: StreamingH5Recorder | None = None
+    try:
+        if use_rel:
+            os.chdir(resolved.parent)
+            iter_path = resolved.name
+        else:
+            iter_path = str(resolved)
+
+        iterator = EventsIterator(input_path=iter_path, delta_t=100_000)
+        h_dev, w_dev = iterator.get_size()
+        comp = None if args.h5_compression == "none" else args.h5_compression
+        rec = StreamingH5Recorder(
+            h5_path,
+            width=w_dev,
+            height=h_dev,
+            compression=comp,
+            layout=args.h5_layout,
+            pixel_refractory_us=args.pixel_refractory_us,
+            spatial_bin=args.spatial_bin,
+        )
+        for chunk in iterator:
+            if chunk.size:
+                rec.append(chunk)
+    finally:
+        if prev_cwd is not None:
+            os.chdir(prev_cwd)
+
+    assert rec is not None
+    dur_us = int((rec.t_last - rec.t_first) if (rec.t_first is not None and rec.t_last is not None) else 0)
+    out_path = rec.close(extra_attrs=h5_extra_attrs)
+    return out_path, rec.written_events, rec.total_events, dur_us, rec.out_width, rec.out_height
+
+
+def _run_metavision_viewer_backend(
+    args: argparse.Namespace,
+    mv_exe: Path,
+    rgb_manager: RGBCameraManager | None,
+    out_dir: Path,
+) -> None:
+    """Startet das native C++ `metavision_viewer.exe` und synchronisiert die parallele RGB-Kamera."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    staging_name = f"_mv_active_{os.getpid()}.raw"
+    staging_path = out_dir / staging_name
+
+    cmd: list[str] = [str(mv_exe), "-o", staging_name]
+    if args.input:
+        inp = Path(args.input).resolve()
+        if inp.parent == out_dir.resolve():
+            cmd.extend(["-i", inp.name])
+        elif str(inp).isascii():
+            cmd.extend(["-i", str(inp)])
+        else:
+            print(f"[WARN] Eingabepfad enthält Sonderzeichen ({inp}); versuche relativen Zugriff über --backend python.")
+    if args.serial:
+        cmd.extend(["-s", str(args.serial)])
+    if args.roi:
+        cmd.extend(["-r", *(str(v) for v in args.roi)])
+    if args.subsampling:
+        cmd.extend(["-d", *(str(v) for v in args.subsampling)])
+    if args.biases:
+        cmd.extend(["-b", str(args.biases)])
+    if args.camera_config:
+        cmd.extend(["-j", str(args.camera_config)])
+    if args.output_camera_config:
+        cmd.extend(["--output-camera-config", str(args.output_camera_config)])
+
+    want_h5 = bool(
+        args.also_h5
+        or (args.formats and any(f in ("h5", "hdf5") for f in args.formats))
+        or (args.record and Path(args.record).suffix.lower() in (".h5", ".hdf5"))
+    )
+
+    state_lock = threading.Lock()
+    active_clip: dict[str, Any] | None = None
+    clip_index = 0
+
+    def _start_mv_clip() -> None:
+        nonlocal active_clip, clip_index
+        with state_lock:
+            if active_clip is not None:
+                return
+            clip_index += 1
+            rec_start_wall_ns = time.perf_counter_ns()
+            rec_start_iso = datetime.now().isoformat(timespec="milliseconds")
+            if args.record and clip_index == 1:
+                base_path = Path(args.record).with_suffix("")
+            else:
+                ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                base_path = out_dir / f"imx636_{ts_str}_{clip_index:02d}"
+
+            rgb_info = ""
+            if rgb_manager is not None:
+                rgb_vid, _ = rgb_manager.start_recording(
+                    base_path=base_path,
+                    rec_start_wall_ns=rec_start_wall_ns,
+                    codec=args.rgb_codec,
+                    container=args.rgb_container,
+                )
+                rgb_info = f" + RGB ({rgb_vid.name})"
+
+            active_clip = {
+                "base_path": base_path,
+                "rec_start_wall_ns": rec_start_wall_ns,
+                "rec_start_iso": rec_start_iso,
+            }
+            print(f"\n[REC START] metavision_viewer Aufnahme gestartet -> {base_path}.raw{rgb_info}")
+
+    def _finalize_mv_clip() -> None:
+        nonlocal active_clip
+        with state_lock:
+            clip = active_clip
+            active_clip = None
+        if clip is None:
+            return
+
+        base_path: Path = clip["base_path"]
+        rec_start_wall_ns: int = clip["rec_start_wall_ns"]
+        rec_start_iso: str = clip["rec_start_iso"]
+        final_raw_path = base_path.with_suffix(".raw")
+        final_raw_path.parent.mkdir(parents=True, exist_ok=True)
+
+        rgb_meta = rgb_manager.stop_recording() if rgb_manager is not None else None
+
+        # Warten bis metavision_viewer den .raw-Dateihandle geschlossen hat und umbenennen
+        raw_moved = False
+        for _ in range(30):
+            if staging_path.exists():
+                try:
+                    if final_raw_path.exists():
+                        final_raw_path.unlink()
+                    try:
+                        staging_path.replace(final_raw_path)
+                    except OSError:
+                        shutil.move(str(staging_path), str(final_raw_path))
+                    raw_moved = True
+                    break
+                except PermissionError:
+                    time.sleep(0.05)
+            else:
+                time.sleep(0.05)
+
+        saved_all: list[Path] = []
+        if raw_moved and final_raw_path.exists():
+            saved_all.append(final_raw_path)
+
+        if rgb_meta is not None:
+            for key in ("video_path", "timestamps_path"):
+                if rgb_meta.get(key) and Path(rgb_meta[key]).exists():
+                    saved_all.append(Path(rgb_meta[key]))
+
+        h5_stats: tuple[Path, int, int, int, int, int] | None = None
+        sync_path = base_path.with_name(f"{base_path.name}_sync.json")
+        if want_h5 and final_raw_path.exists() and final_raw_path.stat().st_size > 0:
+            print(f"[INFO] Konvertiere {final_raw_path.name} nach kompaktem .h5 ...")
+            h5_attrs: dict[str, Any] = {
+                "recording_started_at": rec_start_iso,
+                "raw_source_file": final_raw_path.name,
+            }
+            if rgb_meta is not None:
+                h5_attrs.update(
+                    {
+                        "rgb_video_file": Path(rgb_meta["video_path"]).name,
+                        "rgb_timestamps_file": Path(rgb_meta["timestamps_path"]).name,
+                        "rgb_camera_name": str(rgb_meta["camera_name"]),
+                        "rgb_camera_index": int(rgb_meta["camera_index"]),
+                        "rgb_width": int(rgb_meta["width"]),
+                        "rgb_height": int(rgb_meta["height"]),
+                        "rgb_frame_count": int(rgb_meta["frame_count"]),
+                        "rgb_fps": float(rgb_meta["actual_fps"]),
+                        "sync_file": sync_path.name,
+                    }
+                )
+            try:
+                h5_stats = _convert_raw_to_h5(final_raw_path, base_path.with_suffix(".h5"), args, h5_attrs)
+                saved_all.append(h5_stats[0])
+            except Exception as exc:
+                print(f"[WARN] Konnte .raw nicht nach .h5 konvertieren: {exc}")
+
+        if rgb_meta is not None or h5_stats is not None:
+            event_files = [final_raw_path.name] if final_raw_path.exists() else []
+            if h5_stats is not None:
+                event_files.append(h5_stats[0].name)
+            sync_payload: dict[str, Any] = {
+                "created_at": rec_start_iso,
+                "rec_start_wall_ns": rec_start_wall_ns,
+                "backend": "metavision_viewer",
+                "event": {
+                    "sensor": "Prophesee IMX636",
+                    "width": h5_stats[4] if h5_stats is not None else 1280,
+                    "height": h5_stats[5] if h5_stats is not None else 720,
+                    "num_events": h5_stats[1] if h5_stats is not None else 0,
+                    "duration_us": h5_stats[3] if h5_stats is not None else 0,
+                    "first_event_offset_us": 0,
+                    "files": event_files,
+                },
+            }
+            if rgb_meta is not None:
+                sync_payload["rgb"] = {
+                    "camera_index": rgb_meta["camera_index"],
+                    "camera_name": rgb_meta["camera_name"],
+                    "width": rgb_meta["width"],
+                    "height": rgb_meta["height"],
+                    "frame_count": rgb_meta["frame_count"],
+                    "writer_fps": rgb_meta["writer_fps"],
+                    "actual_fps": rgb_meta["actual_fps"],
+                    "first_frame_offset_us": rgb_meta["first_frame_offset_us"],
+                    "video_file": Path(rgb_meta["video_path"]).name,
+                    "timestamps_file": Path(rgb_meta["timestamps_path"]).name,
+                }
+            with open(sync_path, "w", encoding="utf-8") as f:
+                json.dump(sync_payload, f, indent=2)
+            saved_all.append(sync_path)
+
+        print(f"\n[REC STOP] metavision_viewer Aufnahme abgeschlossen:")
+        for p in saved_all:
+            size_mb = p.stat().st_size / (1024 * 1024) if p.exists() else 0.0
+            print(f"  -> Gespeichert: {p} ({size_mb:.2f} MB)")
+
+    print("--------------------------------------------------------------------------------")
+    print(f"Starte natives C++ Backend: {mv_exe.name}")
+    print("  [LEERTASTE] im 'CD Events'-Fenster : Event (.raw) + RGB Aufnahme starten / stoppen")
+    print("  [Q] oder [ESC] im 'CD Events'      : Beenden")
+    print("  [Maus ziehen]                      : Hardware-ROI setzen")
+    print("  [e] / [+] / [-]                    : Hardware-ERC ein/aus bzw. Limit anpassen")
+    if rgb_manager is not None:
+        print(
+            f"  Parallele RGB-Kamera               : [{rgb_manager.camera_index}] {rgb_manager.camera_name} "
+            f"({rgb_manager.width}x{rgb_manager.height} -> _{'rgb.' + args.rgb_container})"
+        )
+        if not args.no_rgb_preview:
+            print("  [H] / [E] im RGB-Vorschaufenster   : RGB-Vorschau ausblenden (Aufnahme läuft weiter)")
+    print(f"  Zielordner                         : {out_dir}")
+    print(f"  Zusätzlicher .h5-Export            : {'JA (--also-h5)' if want_h5 else 'NEIN (optional mit --also-h5)'}")
+    print("--------------------------------------------------------------------------------")
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(out_dir),
+        env=os.environ.copy(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+
+    def _read_mv_stdout() -> None:
+        if proc.stdout is None:
+            return
+        for line in proc.stdout:
+            txt = line.rstrip()
+            if txt:
+                print(f"[MV] {txt}")
+            if "Started recording in" in txt:
+                _start_mv_clip()
+            elif "Stopped recording in" in txt:
+                _finalize_mv_clip()
+
+    reader_thread = threading.Thread(target=_read_mv_stdout, name="MVStdoutThread", daemon=True)
+    reader_thread.start()
+
+    preview_win = "RGB Preview (metavision_viewer aktiv)"
+    preview_visible = bool(rgb_manager is not None and not args.no_rgb_preview)
+    preview_created = False
+    preview_resized = False
+    banner_h = 38
+
+    try:
+        while proc.poll() is None:
+            # Fallback-Trigger falls stdout gepuffert wird
+            with state_lock:
+                clip_active = active_clip is not None
+                clip_ref = active_clip
+            if not clip_active and staging_path.exists():
+                try:
+                    if staging_path.stat().st_size > 0:
+                        _start_mv_clip()
+                except OSError:
+                    pass
+
+            if preview_visible and rgb_manager is not None:
+                if not preview_created:
+                    cv2.namedWindow(preview_win, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+                    preview_created = True
+                elif cv2.getWindowProperty(preview_win, cv2.WND_PROP_VISIBLE) < 1:
+                    preview_visible = False
+                    cv2.destroyWindow(preview_win)
+                    continue
+
+                rgb_fr, rgb_fps, _ = rgb_manager.get_latest_frame()
+                if rgb_fr is not None:
+                    panel = _resize_letterbox(rgb_fr, 640, 360)
+                else:
+                    panel = np.zeros((360, 640, 3), dtype=np.uint8)
+                banner = np.full((banner_h, 640, 3), (20, 22, 26), dtype=np.uint8)
+                if clip_ref is not None:
+                    cv2.circle(banner, (16, 19), 7, (0, 0, 255), -1)
+                    elapsed_s = (time.perf_counter_ns() - clip_ref["rec_start_wall_ns"]) / 1e9
+                    rgb_cnt = rgb_manager.get_recording_frame_count()
+                    txt = f"REC RGB+RAW  {elapsed_s:5.1f}s | {rgb_cnt} Fr ({rgb_fps:.1f} FPS) | SPACE in MV: Stop"
+                    col = (90, 90, 255)
+                else:
+                    txt = f"RGB LIVE ({rgb_fps:.1f} FPS) | SPACE in 'CD Events': Aufnahme | 'H': Ausblenden"
+                    col = (180, 230, 180)
+                cv2.putText(banner, txt, (30 if clip_ref is not None else 10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
+                disp = np.vstack([banner, panel])
+                if preview_resized:
+                    try:
+                        _, _, ww, wh = cv2.getWindowImageRect(preview_win)
+                        if ww >= 160 and wh >= 120:
+                            disp = _resize_letterbox(disp, ww, wh)
+                    except cv2.error:
+                        pass
+                cv2.imshow(preview_win, disp)
+                if not preview_resized:
+                    cv2.resizeWindow(preview_win, 640, 360 + banner_h)
+                    preview_resized = True
+                k = cv2.waitKey(30) & 0xFF
+                if k in (ord("h"), ord("H"), ord("e"), ord("E"), ord("q"), ord("Q"), 27):
+                    preview_visible = False
+                    cv2.destroyWindow(preview_win)
+            else:
+                time.sleep(0.03)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        reader_thread.join(timeout=2.0)
+        _finalize_mv_clip()
+        if staging_path.exists():
+            try:
+                if staging_path.stat().st_size == 0:
+                    staging_path.unlink()
+            except OSError:
+                pass
+        if preview_created:
+            cv2.destroyAllWindows()
 
 
 def main() -> None:
@@ -1186,7 +1606,16 @@ def main() -> None:
             rgb_manager = None
 
     try:
-        # 2. Event-Kamera / Event-Stream initialisieren
+        # 2. Backend wählen: natives C++ metavision_viewer.exe (Standard bei Live-Kamera) oder Python MTWindow
+        mv_exe = _find_metavision_viewer()
+        use_mv_backend = bool(args.backend == "metavision-viewer" and mv_exe is not None and not args.input)
+        if use_mv_backend and mv_exe is not None:
+            _run_metavision_viewer_backend(args=args, mv_exe=mv_exe, rgb_manager=rgb_manager, out_dir=out_dir)
+            return
+        if args.backend == "metavision-viewer" and mv_exe is None and not args.input:
+            print("[WARN] metavision_viewer.exe nicht gefunden -> weiche auf Python MTWindow-Backend aus.")
+
+        # 2b. Python Event-Kamera / Event-Stream initialisieren
         if args.input:
             print(f"Öffne Event-Datei: {args.input} ...")
         else:

@@ -385,65 +385,78 @@ def _play_raw_with_metavision_ui(
     step_us = max(1000, int(round(1_000_000.0 / max(1.0, fps))))
     acc_us = max(1000, int(round(accumulation_ms * 1000.0)))
 
-    mv_iterator = EventsIterator(input_path=str(raw_path), delta_t=step_us)
-    height, width = mv_iterator.get_size()
+    resolved = raw_path.resolve()
+    use_rel = (not str(resolved).isascii()) and resolved.exists()
+    prev_cwd = Path.cwd() if use_rel else None
+    try:
+        if use_rel:
+            os.chdir(resolved.parent)
+            iter_input = resolved.name
+        else:
+            iter_input = str(raw_path)
 
-    with MTWindow(
-        title=f"OpenEB RAW Player - {raw_path.name} ({width}x{height})",
-        width=width,
-        height=height,
-        mode=BaseWindow.RenderMode.BGR,
-    ) as window:
-        paused = False
+        mv_iterator = EventsIterator(input_path=iter_input, delta_t=step_us)
+        height, width = mv_iterator.get_size()
 
-        def keyboard_cb(key, scancode, action, mods):
-            nonlocal paused
-            if action != UIAction.RELEASE:
-                return
-            if key in (UIKeyEvent.KEY_ESCAPE, UIKeyEvent.KEY_Q):
-                window.set_close_flag()
-            elif key == UIKeyEvent.KEY_SPACE:
-                paused = not paused
+        with MTWindow(
+            title=f"OpenEB RAW Player - {raw_path.name} ({width}x{height})",
+            width=width,
+            height=height,
+            mode=BaseWindow.RenderMode.BGR,
+        ) as window:
+            paused = False
 
-        window.set_keyboard_callback(keyboard_cb)
+            def keyboard_cb(key, scancode, action, mods):
+                nonlocal paused
+                if action != UIAction.RELEASE:
+                    return
+                if key in (UIKeyEvent.KEY_ESCAPE, UIKeyEvent.KEY_Q):
+                    window.set_close_flag()
+                elif key == UIKeyEvent.KEY_SPACE:
+                    paused = not paused
 
-        while not window.should_close():
-            mv_iterator = EventsIterator(input_path=str(raw_path), delta_t=step_us)
-            frame_gen = PeriodicFrameGenerationAlgorithm(
-                sensor_width=width,
-                sensor_height=height,
-                accumulation_time_us=acc_us,
-                fps=fps,
-                palette=mv_palettes.get(palette_name, ColorPalette.Dark),
-            )
+            window.set_keyboard_callback(keyboard_cb)
 
-            def on_cd_frame_cb(ts, cd_frame):
-                disp = cd_frame.copy()
-                cv2.putText(
-                    disp,
-                    f"{raw_path.name}  |  t = {ts / 1e6:.2f} s  |  [LEERTASTE]: Pause  [Q/ESC]: Beenden",
-                    (20, 34),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.6,
-                    (180, 230, 180),
-                    1,
-                    cv2.LINE_AA,
+            while not window.should_close():
+                mv_iterator = EventsIterator(input_path=iter_input, delta_t=step_us)
+                frame_gen = PeriodicFrameGenerationAlgorithm(
+                    sensor_width=width,
+                    sensor_height=height,
+                    accumulation_time_us=acc_us,
+                    fps=fps,
+                    palette=mv_palettes.get(palette_name, ColorPalette.Dark),
                 )
-                window.show_async(disp)
 
-            frame_gen.set_output_callback(on_cd_frame_cb)
+                def on_cd_frame_cb(ts, cd_frame):
+                    disp = cd_frame.copy()
+                    cv2.putText(
+                        disp,
+                        f"{raw_path.name}  |  t = {ts / 1e6:.2f} s  |  [LEERTASTE]: Pause  [Q/ESC]: Beenden",
+                        (20, 34),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.6,
+                        (180, 230, 180),
+                        1,
+                        cv2.LINE_AA,
+                    )
+                    window.show_async(disp)
 
-            for evs in mv_iterator:
-                EventLoop.poll_and_dispatch()
-                while paused and not window.should_close():
+                frame_gen.set_output_callback(on_cd_frame_cb)
+
+                for evs in mv_iterator:
                     EventLoop.poll_and_dispatch()
-                    time.sleep(0.02)
-                if window.should_close():
-                    break
-                frame_gen.process_events(evs)
+                    while paused and not window.should_close():
+                        EventLoop.poll_and_dispatch()
+                        time.sleep(0.02)
+                    if window.should_close():
+                        break
+                    frame_gen.process_events(evs)
 
-            if not loop:
-                break
+                if not loop:
+                    break
+    finally:
+        if prev_cwd is not None:
+            os.chdir(prev_cwd)
 
 
 def parse_args() -> argparse.Namespace:
@@ -511,6 +524,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Blendet die Statuszeile im Bild aus",
     )
+    parser.add_argument(
+        "--stream-raw",
+        action="store_true",
+        help="Erzwingt direktes OpenEB-Streaming-Playback für .raw-Dateien (ohne RGB-Side-by-Side)",
+    )
     return parser.parse_args()
 
 
@@ -527,8 +545,13 @@ def main() -> None:
 
     print(f"Lade Aufnahme: {file_path} ...")
 
-    # Für sehr große native .raw-Dateien (>100 MB) direktes Metavision-Streaming verwenden
-    if file_path.suffix.lower() == ".raw" and file_path.stat().st_size > 100 * 1024 * 1024:
+    has_companion_rgb = False
+    if not args.no_rgb and file_path.suffix.lower() == ".raw":
+        has_companion_rgb = _find_companion_rgb(file_path, explicit_rgb_video=args.rgb_video) is not None
+
+    # Für sehr große native .raw-Dateien (>100 MB bzw. >350 MB bei Begleit-RGB) direktes Metavision-Streaming verwenden
+    raw_stream_limit = 350 * 1024 * 1024 if has_companion_rgb else 100 * 1024 * 1024
+    if file_path.suffix.lower() == ".raw" and (args.stream_raw or file_path.stat().st_size > raw_stream_limit):
         print("Große .raw-Datei erkannt -> starte direktes OpenEB-Streaming-Playback...")
         _play_raw_with_metavision_ui(
             raw_path=file_path,
