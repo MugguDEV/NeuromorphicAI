@@ -1242,7 +1242,7 @@ def main() -> None:
                             1,
                             cv2.LINE_AA,
                         )
-                    window.show_async(canvas, auto_poll=False)
+                    window.show_async(canvas)
                 else:
                     display_frame = cd_frame.copy()
                     if recorder is not None:
@@ -1274,7 +1274,7 @@ def main() -> None:
                             1,
                             cv2.LINE_AA,
                         )
-                    window.show_async(display_frame, auto_poll=False)
+                    window.show_async(display_frame)
 
             frame_gen.set_output_callback(on_cd_frame_cb)
 
@@ -1298,6 +1298,7 @@ def main() -> None:
                 # 5. Hauptschleife: Events lesen, anzeigen und ggf. mitschreiben
                 for evs in mv_iterator:
                     EventLoop.poll_and_dispatch()
+                    window.poll_events()
 
                     if recorder is not None:
                         if evs.size > 0:
