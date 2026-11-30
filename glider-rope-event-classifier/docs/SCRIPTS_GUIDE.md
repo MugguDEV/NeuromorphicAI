@@ -8,6 +8,7 @@ Dieses Dokument beschreibt **alle ausführbaren Skripte und CLI-Module** im Repo
 
 1. [Umgebung & Python-Interpreter](#1-umgebung--python-interpreter)
 2. [Hilfs- & Kamera-Skripte (`scripts/` & `viewer.py`)](#2-hilfs---kamera-skripte-scripts--viewerpy)
+   - [`scripts/control_ui.py` (`gui.py` / `start_gui.bat`) – Desktop Control Center GUI für alle Programme](#20-scriptscontrol_uipy-guipy--start_guibat--desktop-control-center-gui)
    - [`scripts/show_imx636_feed.py` (bzw. `viewer.py`) – Live-Kamera-Feed & Multi-Format-Recorder](#21-scriptsshow_imx636_feedpy-bzw-viewerpy--live-kamera-feed--multi-format-recorder)
    - [`scripts/play_recording.py` – Interaktiver Event-Player für Aufnahmen (`.h5`, `.dat`, `.raw`, `.npz`, `.csv`)](#22-scriptsplay_recordingpy--interaktiver-event-player-für-aufnahmen-h5-dat-raw-npz-csv)
    - [`scripts/preview_events_video.py` – GIF-/MP4-Video-Renderer für Event-Dateien](#23-scriptspreview_events_videopy--gif-mp4-video-renderer-für-event-dateien)
@@ -47,6 +48,24 @@ Für das Projekt stehen zwei Umgebungen zur Verfügung:
 ---
 
 ## 2. Hilfs- & Kamera-Skripte (`scripts/` & `viewer.py`)
+
+### 2.0 `scripts/control_ui.py` (`gui.py` / `start_gui.bat`) – Desktop Control Center GUI
+
+Grafische Desktop-Oberfläche (Standard-`tkinter`/`ttk`, Dark Theme) zum komfortablen Steuern sämtlicher Programme des Projekts in 4 Tabs plus Live-Konsolenausgabe, Befehls-Vorschau/Kopierfunktion und sauberer Prozess-Beendigung (`Stoppen`-Button / Fenster-Schließen):
+1. **Live-Kamera & Aufnahme:** `metavision-viewer` vs. `python`-Backend, RGB-Kamera-Scan (`--list-rgb-cameras`), `--also-h5`, `--no-rgb-preview`, `--low-storage`, ROI, Subsampling, Anti-Flicker, Trail-Filter sowie Direktstart von `metavision_viewer.exe` (Umlaut-sicher über relative Pfade).
+2. **Wiedergabe & Export:** Aufnahme-Browser (`data/recordings/` inkl. Größen- und RGB-Anzeige), Doppelklick-Wiedergabe (`play_recording.py`) und GIF/MP4-Export (`preview_events_video.py`).
+3. **KI-Pipeline & Simulation:** Stream-Inferenz (`src.infer_stream`), Pretraining (`src.train_pretrain`), Fine-Tuning (`src.train_finetune`), Evaluierung (`src.evaluate`), Benchmark (`src.benchmark_models`), Blender-3D-Simulation (`blender_sim.run_batch`) und Unit-Tests (`tests/`).
+4. **Einstellungen:** Konfigurierbare Interpreter- und OpenEB-Pfade (`py3venv`, `.venv`, `metavision_viewer.exe`, `data/recordings/`) mit Live-Statusprüfung.
+
+```powershell
+# Per Doppelklick:
+.\start_gui.bat
+
+# Oder über PowerShell:
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" gui.py
+```
+
+---
 
 ### 2.1 `scripts/show_imx636_feed.py` (bzw. `viewer.py`) – Dual-Kamera Live-Feed & Synchronisierter Recorder (`metavision_viewer` + RGB)
 
