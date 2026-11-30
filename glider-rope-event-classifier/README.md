@@ -41,8 +41,16 @@ glider-rope-event-classifier/
 ├── outputs/
 │   ├── checkpoints/                   # snn_pretrained_best.pt, snn_finetuned_demo_best.pt (+ CNN-Baselines)
 │   └── visualizations/                # Spike-Aktivität, Grad-CAM, Lernkurven, Stream-Timeline
+├── docs/
+│   ├── SCRIPTS_GUIDE.md               # Ausführliche Anleitung & CLI-Referenz zu allen Skripten
+│   ├── blender_prophesee_evk3_imx636_plan.md
+│   └── CONVERSATION_HANDOFF.md
 ├── scripts/
+│   ├── show_imx636_feed.py            # Prophesee IMX636 Live-Kamera-Feed & Multi-Format-Recorder (.h5, .dat, .raw, .npz, .csv)
+│   ├── preview_events_video.py        # Rendert GIF-/MP4-Video-Previews aus Event-Dateien (.h5, .dat, .npz, .csv, .raw) & Manifesten
+│   ├── export_event_stream_demo.py    # Erzeugt 3x4-Storyboard, 3D-Event-Wolke, animiertes GIF & SNN-Demo-Streams
 │   └── create_dummy_real_dataset.py   # Erzeugt domänenverschobenes Testset & 1,1s-Windenstream
+├── viewer.py                          # Shortcut-Entrypoint für scripts/show_imx636_feed.py
 ├── src/
 │   ├── config.py                      # YAML-Konfigurationslader
 │   ├── data_acquisition.py            # Mendeley-Download & leckagefreie Block-Splits mit Guard-Gap
@@ -113,7 +121,32 @@ Im Aalborg-Datensatz (`by9wy6fxsr` v2) sind `Strand Coreout`-Aufnahmen im Rohbil
 
 ---
 
-## Pipeline ausführen
+## Pipeline & Skripte ausführen
+
+> [!NOTE]
+> Eine **vollständige Referenz aller Skripte, CLI-Parameter und Workflows** befindet sich in **[`docs/SCRIPTS_GUIDE.md`](docs/SCRIPTS_GUIDE.md)**.
+
+### 0. Prophesee IMX636 Live-Kamera-Feed & Multi-Format-Aufnahme (`scripts/show_imx636_feed.py`)
+Zeigt den Live-Feed einer angeschlossenen **Prophesee IMX636 Event-Kamera** (1280×720) über OpenEB / Metavision SDK an und ermöglicht die Live-Aufnahme im **`.h5`-Format** (kompatibel mit der gesamten Trainings- und Inferenz-Pipeline) sowie simultan in **`.dat`**, **`.raw`**, **`.npz`** und **`.csv`**. Die Pfade zur lokalen OpenEB-Kompilierung werden vom Skript automatisch gesetzt.
+
+- **Tastatursteuerung im Kamerafenster:**
+  - `R` oder `LEERTASTE`: Aufnahme interaktiv starten / stoppen (mit rotem `REC`-Overlay, Laufzeit & Event-Zähler)
+  - `Q` oder `ESC`: Beenden (laufende Aufnahme wird sauber gespeichert)
+
+```powershell
+# 1. Interaktiver Live-Feed (Taste 'R' im Fenster startet/stoppt .h5-Aufnahme nach data/recordings/)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py
+
+# 2. Gleichzeitig als .h5, Prophesee .dat und Hardware-.raw aufnehmen
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --formats h5 dat raw
+
+# 3. Direkt beim Start 10 Sekunden lang in eine Zieldatei aufnehmen und danach automatisch schließen
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py `
+  --record data/recordings/seil_aufnahme_01.h5 --duration 10 --exit-after-record
+
+# 4. Aufgenommene .h5/.dat-Datei als GIF- oder MP4-Video rendern
+python scripts/preview_events_video.py --input data/recordings/seil_aufnahme_01.h5 --out outputs/seil_aufnahme_01.gif
+```
 
 ### 1. Unit-, Physik-, Blender- & SNN-Tests
 ```powershell

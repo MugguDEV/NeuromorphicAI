@@ -1,0 +1,331 @@
+# Ausführliches Handbuch aller Skripte & CLI-Module (`glider-rope-event-classifier`)
+
+Dieses Dokument beschreibt **alle ausführbaren Skripte und CLI-Module** im Repository `NeuromorphicAI` (`glider-rope-event-classifier/`), ihre Parameter, Eingabe-/Ausgabeformate sowie typische Befehlszeilen-Workflows von der Live-Aufnahme mit der **Prophesee EVK3 (IMX636)** bis hin zum **Training, Benchmarking und der Echtzeit-Stream-Inferenz**.
+
+---
+
+## Inhaltsverzeichnis
+
+1. [Umgebung & Python-Interpreter](#1-umgebung--python-interpreter)
+2. [Hilfs- & Kamera-Skripte (`scripts/` & `viewer.py`)](#2-hilfs---kamera-skripte-scripts--viewerpy)
+   - [`scripts/show_imx636_feed.py` (bzw. `viewer.py`) – Live-Kamera-Feed & Multi-Format-Recorder](#21-scriptsshow_imx636_feedpy-bzw-viewerpy--live-kamera-feed--multi-format-recorder)
+   - [`scripts/preview_events_video.py` – GIF-/MP4-Video-Renderer für Event-Dateien](#22-scriptspreview_events_videopy--gif-mp4-video-renderer-für-event-dateien)
+   - [`scripts/export_event_stream_demo.py` – Storyboard-, 3D-Event-Wolken- & SNN-Demo-Generator](#23-scriptsexport_event_stream_demopy--storyboard--3d-event-wolken---snn-demo-generator)
+   - [`scripts/create_dummy_real_dataset.py` – Generator für Domain-Shift-Testset & 1,1-s-Windenstream](#24-scriptscreate_dummy_real_datasetpy--generator-für-domain-shift-testset--11-s-windenstream)
+3. [Kern-Pipeline (`src/`)](#3-kern-pipeline-src)
+   - [`src/data_acquisition.py` – Mendeley-Datensatz-Download & leckagefreie Block-Splits](#31-srcdata_acquisitionpy--mendeley-datensatz-download--leckagefreie-block-splits)
+   - [`src/generate_dataset.py` – Synthetische v2e-Event-Datensatzgenerierung](#32-srcgenerate_datasetpy--synthetische-v2e-event-datensatzgenerierung)
+   - [`src/train_pretrain.py` – Pretraining (SNN, CNN, ResNet, ConvGRU, EventViT)](#33-srctrain_pretrainpy--pretraining-snn-cnn-resnet-convgru-eventvit)
+   - [`src/train_finetune.py` – Zweiphasiges Domain-Adaptation Fine-Tuning & K-Fold-CV](#34-srctrain_finetunepy--zweiphasiges-domain-adaptation-fine-tuning--k-fold-cv)
+   - [`src/benchmark_models.py` – Multi-Architektur-Benchmark (SNN vs. klassische Event-NNs)](#35-srcbenchmark_modelspy--multi-architektur-benchmark-snn-vs-klassische-event-nns)
+   - [`src/evaluate.py` – Test-Evaluierung, SOP/Sparsity-Analyse, Spiking Grad-CAM & OOD-Test](#36-srcevaluatepy--test-evaluierung-sopsparsity-analyse-spiking-grad-cam--ood-test)
+   - [`src/infer_stream.py` – Kontinuierliche Constant-Event-Count (CEC) Stream-Inferenz](#37-srcinfer_streampy--kontinuierliche-constant-event-count-cec-stream-inferenz)
+4. [Blender 4.x / 5.x Prophesee EVK3 (IMX636) 3D-Simulator (`blender_sim/`)](#4-blender-4x--5x-prophesee-evk3-imx636-3d-simulator-blender_sim)
+   - [`blender_sim/run_batch.py` – Batch-Orchestrierung für 3D-Seil- & Zugfahrzeug-Simulation](#41-blender_simrun_batchpy--batch-orchestrierung-für-3d-seil---zugfahrzeug-simulation)
+   - [`blender_sim/render_clip.py` – Headless Blender OpenEXR-Renderer + 3D→2D Ground-Truth](#42-blender_simrender_clippy--headless-blender-openexr-renderer--3d2d-ground-truth)
+   - [`blender_sim/exr_to_prophesee.py` – HDR-EXR zu IMX636 Events (`.h5` & `.dat`) Konverter](#43-blender_simexr_to_propheseepy--hdr-exr-zu-imx636-events-h5--dat-konverter)
+5. [Unterstützte Event-Dateiformate (`src/event_io.py`)](#5-unterstützte-event-dateiformate-srcevent_iopy)
+
+---
+
+## 1. Umgebung & Python-Interpreter
+
+Für das Projekt stehen zwei Umgebungen zur Verfügung:
+
+1. **OpenEB / Metavision Python 3.10 Venv (`C:\tmp\prophesee\py3venv\Scripts\python.exe`)**  
+   Erforderlich für den direkten Hardware-Zugriff auf die **Prophesee IMX636 Kamera** und `.raw`-Dateien über die kompilierte OpenEB-5.2.0-Umgebung (`D:\Ohm\Fächer\NeuromorpheAI\Projekt\openeb`).
+2. **Projekt-Venv (`glider-rope-event-classifier/.venv/Scripts/python.exe`)**  
+   Kann für sämtliche PyTorch-/SNN-Trainings-, Simulations- und Auswertungsskripte genutzt werden, die auf `.h5`, `.dat`, `.npz` oder `.csv` arbeiten.
+
+> [!TIP]
+> Alle nachfolgenden Befehle werden aus dem Ordner `glider-rope-event-classifier/` ausgeführt:
+> ```powershell
+> cd "D:\Ohm\Fächer\NeuromorpheAI\Projekt\NeuromorphicAI\glider-rope-event-classifier"
+> ```
+
+---
+
+## 2. Hilfs- & Kamera-Skripte (`scripts/` & `viewer.py`)
+
+### 2.1 `scripts/show_imx636_feed.py` (bzw. `viewer.py`) – Live-Kamera-Feed & Multi-Format-Recorder
+
+Öffnet den Live-Stream einer angeschlossenen **Prophesee Event-Kamera (z. B. EVK3 / EVK4 mit Sony IMX636, 1280×720)** oder spielt eine bestehende `.raw`- / `.dat`-Aufnahme ab. Zusätzlich können Events während der Anzeige live in **`.h5` (HDF5)** sowie optional simultan in **`.dat`**, **`.raw`**, **`.npz`** und **`.csv`** aufgenommen werden.
+
+- **Automatische OpenEB-Pfadkonfiguration:** Das Skript bindet beim Start automatisch die kompilierte OpenEB-Umgebung (`OPENEB_ROOT` bzw. `D:\Ohm\Fächer\NeuromorpheAI\Projekt\openeb\build\...` und `C:\vcpkg\installed\x64-windows\bin`) in `sys.path`, `PATH`, `MV_HAL_PLUGIN_PATH` und `HDF5_PLUGIN_PATH` ein.
+- **Shortcut:** `viewer.py` im Projekt-Hauptverzeichnis ruft direkt `scripts/show_imx636_feed.py` auf.
+
+#### Tastatursteuerung im Live-Fenster
+| Taste | Aktion |
+| :--- | :--- |
+| `R` oder `LEERTASTE` | Startet bzw. stoppt eine Aufnahme interaktiv (beliebig viele Clips nacheinander möglich). Während der Aufnahme erscheint oben links ein roter `REC`-Indikator mit Laufzeit und Event-Zähler. |
+| `Q` oder `ESC` | Schließt das Fenster und beendet das Programm (eine laufende Aufnahme wird sauber gespeichert). |
+
+#### Kommandozeilen-Optionen
+| Parameter | Standard | Beschreibung |
+| :--- | :--- | :--- |
+| `-i`, `--input` | `""` (Live-Kamera) | Leer (`""`) für angeschlossene USB-Kamera oder Pfad zu einer `.raw`/`.dat`-Datei. |
+| `-o`, `--record` | `None` | Startet die Aufnahme sofort beim Programmstart in diesen Dateipfad (z. B. `data/recordings/clip01.h5`). |
+| `--out-dir` | `data/recordings` | Zielordner für interaktive Aufnahmen per Taste `R` (`imx636_YYYYMMDD_HHMMSS_01.*`). |
+| `--formats` | `h5` | Liste der Formate, die gleichzeitig geschrieben werden: `h5`, `dat`, `npz`, `csv`, `raw`. |
+| `--duration` | `None` | Optionale Aufnahmedauer in Sekunden (beendet die aktive Aufnahme automatisch nach Ablauf). |
+| `--exit-after-record` | `False` | Schließt das Fenster automatisch, sobald die über `--duration` gesetzte Aufnahme beendet ist. |
+| `--delta-t` | `10000` (10 ms) | Zeitschritt des `EventsIterator` in Mikrosekunden. |
+| `--accumulation-time` | `20000` (20 ms) | Integrationszeit pro angezeigtem Bild in Mikrosekunden. |
+| `--fps` | `50.0` | Bildwiederholrate des Anzeigefensters. |
+| `--palette` | `dark` | Farbpalette: `dark`, `light`, `gray`, `coolwarm`. |
+
+#### Beispiele
+```powershell
+# 1. Interaktiver Live-Viewer (im Fenster Taste 'R' drücken zum Starten/Stoppen einer .h5-Aufnahme)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py
+
+# 2. Interaktiver Modus mit gleichzeitiger Speicherung als .h5, .dat und Hardware-.raw
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --formats h5 dat raw
+
+# 3. Direkt beim Start 10 Sekunden in eine HDF5-Datei aufnehmen und danach automatisch beenden
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py `
+  --record data/recordings/seil_test_01.h5 --duration 10 --exit-after-record
+```
+
+---
+
+### 2.2 `scripts/preview_events_video.py` – GIF-/MP4-Video-Renderer für Event-Dateien
+
+Rendert animierte Zeitlupen-Vorschauvideos (`.gif` oder `.mp4`) aus einer einzelnen Event-Datei (`.h5`, `.dat`, `.npz`, `.csv`, `.raw`), einem ganzen Verzeichnis oder einem `manifest.csv` (Grid-Ansicht mit `INTACT` vs. `DAMAGED`).
+
+#### Kommandozeilen-Optionen
+| Parameter | Standard | Beschreibung |
+| :--- | :--- | :--- |
+| `--input` | – | Pfad zu einer einzelnen Event-Datei (z. B. `data/recordings/seil_test_01.h5`). |
+| `--manifest` | – | Pfad zu einer `manifest.csv` für eine mehrspaltige Grid-Animation. |
+| `--dir` | – | Ordner mit `.h5`-Dateien für eine Grid-Animation. |
+| `--out` | `outputs/events_preview.gif` | Ausgabepfad (`.gif` oder `.mp4`). |
+| `--num-samples` | `6` | Anzahl der Clips im Grid-Modus (`--manifest` oder `--dir`). |
+| `--split` | `None` | Optionaler Split-Filter bei `--manifest` (`train`, `val`, `test`). |
+| `--num-frames` | `48` | Anzahl der gerenderten Animationsframes über die Clip-Dauer. |
+| `--playback-fps` | `16` | Abspielgeschwindigkeit der GIF/MP4-Datei in FPS. |
+| `--scale` | `2` | Ganzzahliger Upscaling-Faktor für scharfe Pixeldarstellung. |
+| `--decay` | `0.35` | Nachleuchten (Temporal Trail Decay `0.0 .. 0.95`). |
+
+#### Beispiele
+```powershell
+# Eine mit show_imx636_feed.py aufgenommene .h5-Datei als GIF/MP4 rendern
+python scripts/preview_events_video.py `
+  --input data/recordings/seil_test_01.h5 `
+  --out outputs/seil_test_01_preview.gif --scale 1 --num-frames 60
+
+# 6er-Grid-Vorschau aus einem generierten Datensatz-Manifest
+python scripts/preview_events_video.py `
+  --manifest data/synthetic_events/manifest.csv `
+  --split test --out outputs/visualizations/test_grid_preview.gif
+```
+
+---
+
+### 2.3 `scripts/export_event_stream_demo.py` – Storyboard-, 3D-Event-Wolken- & SNN-Demo-Generator
+
+Wählt drei strikt ungesehene Test-Seilbilder (`Intaktes Dyneema-Seil`, `Echter Core-Out-Schaden`, `Prozeduraler Litzenriss`), führt die virtuelle Kamerafahrt sowie das `v2e`-DVS-Sensormodell aus, klassifiziert die entstehenden Event-Streams mit dem vortrainierten `SpikingEventRopeNet` und exportiert:
+- `outputs/demo_streams/demo_intact.h5`, `demo_coreout.h5`, `demo_cut_strand.h5`
+- `outputs/demo_streams/event_stream_storyboard.png` (3×4-Storyboard inkl. 3D-`(x, t, y)`-Punktwolke und SNN-Vorhersage)
+- `outputs/demo_streams/event_stream_demo.gif` (Side-by-Side-Animation: Graustufen-Kamerafahrt vs. 4,5-ms-Event-Fenster)
+- `outputs/demo_streams/viewer_data.json` (kompakte Event-Daten für interaktive Visualisierungen)
+
+```powershell
+python scripts/export_event_stream_demo.py
+```
+
+---
+
+### 2.4 `scripts/create_dummy_real_dataset.py` – Generator für Domain-Shift-Testset & 1,1-s-Windenstream
+
+Erzeugt ausschließlich aus zurückgehaltenen Test-Bildern (ohne Überschneidung mit Train/Val) ein domänenverschobenes Pseudo-Prüfstands-Dataset unter `data/real_events_demo/`:
+- **Geänderte Sensorauflösung:** `160×120` statt `128×96`
+- **Outdoor-Domain-Shift:** Erhöhtes Hintergrundrauschen, geänderte Kontrastschwellen, 100-Hz-Beleuchtungsrippel und stärkere Seilvibrationen
+- **Einzelclips:** `40` intakte Clips (`data/real_events_demo/intact/`) und `40` beschädigte Clips (`data/real_events_demo/damaged/`) für das Fine-Tuning
+- **Kontinuierlicher 1,1-Sekunden-Windenstream:** `data/real_events_demo/continuous_winch_pass.h5` + Ground-Truth-Zeitintervalle `continuous_winch_pass_gt.json` (nahtlos gespiegeltes Seil mit eingebetteter Schadenszone in der Mitte für `src/infer_stream.py`).
+
+```powershell
+python scripts/create_dummy_real_dataset.py
+```
+
+---
+
+## 3. Kern-Pipeline (`src/`)
+
+### 3.1 `src/data_acquisition.py` – Mendeley-Datensatz-Download & leckagefreie Block-Splits
+
+Lädt die Roharchive des **Aalborg Synthetic Fibre Ropes Dataset** (`by9wy6fxsr`, insbesondere `Strand Coreout.zip` und `rename.docx`) herunter, inspiziert die ZIP-Archive ohne Entpacken auf die Festplatte und teilt jede Seil-Untergruppe in zusammenhängende `train` / `val` / `test`-Blöcke mit `guard_gap`-Pufferframes auf, sodass benachbarte Videoframes niemals zwischen Splits leaken.
+
+```powershell
+# Lokale ZIP-Dateien prüfen und Split-Statistik ausgeben (ohne erneuten Download)
+python -m src.data_acquisition --skip-download
+
+# Mit benutzerdefinierter YAML-Konfiguration
+python -m src.data_acquisition --config configs/default.yaml --skip-download
+```
+
+---
+
+### 3.2 `src/generate_dataset.py` – Synthetische v2e-Event-Datensatzgenerierung
+
+Erzeugt aus den leckagefreien Bild-Splits durch skalen- und helligkeitsnormalisierte Seilbewegung (`src/rope_motion.py`), prozedurale Segelflug-Seilschäden (`fray_chafing`, `cut_strand`, `necking_wear` in `src/synthetic_defects.py`) und den physikalischen `v2e`-DVS-Simulator (`src/dvs_simulator.py`) den synthetischen HDF5-Event-Datensatz inkl. `manifest.csv` und `anti_shortcut_report.json`.
+
+```powershell
+# Standard-Datensatz (128x96) gemäß configs/default.yaml generieren
+python -m src.generate_dataset
+
+# High-FPS-Datensatz (3.000 FPS, 192x144) gemäß configs/high_fps_diverse.yaml generieren
+python -m src.generate_dataset --config configs/high_fps_diverse.yaml --workers 6
+```
+
+---
+
+### 3.3 `src/train_pretrain.py` – Pretraining (SNN, CNN, ResNet, ConvGRU, EventViT)
+
+Trainiert entweder das neuromorphe **`SpikingEventRopeNet` (`--arch snn`, Standard)** oder eine der vier klassischen Event-Kamera-Architekturen (`cnn`, `resnet`, `convgru`, `vit`) auf einem synthetischen oder in Blender simulierten Event-Datensatz (`manifest.csv`). Kalibriert anschließend automatisch den Entscheidungsschwellwert auf dem Validierungsset für mindestens `95 %` Damage-Recall und wertet auf dem Testset aus.
+
+| Parameter | Standard | Beschreibung |
+| :--- | :--- | :--- |
+| `--config` | `configs/default.yaml` | Pfad zur YAML-Konfiguration. |
+| `--arch` | `snn` | Modellarchitektur: `snn`, `cnn`, `resnet`, `convgru`, `vit`. |
+| `--rep-mode` | aus Config | Eingaberepräsentation für klassische 2D-Modelle: `voxel_plus_hist`, `voxel_grid`, `event_frame`, `time_surface`. |
+| `--manifest` | aus Config | Optionaler Pfad zu einer `manifest.csv` (z. B. `data/blender_evk3_events/manifest.csv`). |
+| `--epochs` | `20` | Anzahl der Trainings-Epochen. |
+| `--out` | automatisch | Zielpfad für den besten Checkpoint (`.pt`). |
+
+```powershell
+# Neuromorphes SNN trainieren (Standard)
+python -m src.train_pretrain --arch snn
+
+# Recurrent ConvGRU oder Event Vision Transformer auf Blender-EVK3-Daten trainieren
+python -m src.train_pretrain --arch convgru --manifest data/blender_evk3_events/manifest.csv
+python -m src.train_pretrain --arch vit --rep-mode time_surface --manifest data/blender_evk3_events/manifest.csv
+```
+
+---
+
+### 3.4 `src/train_finetune.py` – Zweiphasiges Domain-Adaptation Fine-Tuning & K-Fold-CV
+
+Überträgt ein vortrainiertes Modell (`snn_pretrained_best.pt`) auf echte Kameraaufnahmen (Ordnerstruktur `intact/` und `damaged/` mit `.h5`, `.dat`, `.raw`, `.npz`, `.csv` oder `.aedat4`).
+- **Phase 1 (Head Warmup):** Backbone eingefroren, nur Klassifikationskopf wird mit `head_lr` angepasst.
+- **Phase 2 (Discriminative Fine-Tuning):** Gesamtes Netz wird mit niedriger `backbone_lr` und höherer `head_lr` feinjustiert.
+- Unterstützt wahlweise einen festen `70/15/15`-Split oder eine stratifizierte **K-Fold Cross-Validation (`--kfold 5`)**.
+
+```powershell
+# Fine-Tuning auf dem domänenverschobenen 160x120 Demo-Datensatz
+python -m src.train_finetune `
+  --pretrained outputs/checkpoints/snn_pretrained_best.pt `
+  --data-dir data/real_events_demo `
+  --out outputs/checkpoints/snn_finetuned_demo_best.pt
+
+# Fine-Tuning auf eigenen IMX636-Aufnahmen mit 5-Fold Cross-Validation
+python -m src.train_finetune `
+  --pretrained outputs/checkpoints/snn_pretrained_best.pt `
+  --data-dir data/real_events --kfold 5
+```
+
+---
+
+### 3.5 `src/benchmark_models.py` – Multi-Architektur-Benchmark (SNN vs. klassische Event-NNs)
+
+Trainiert und vergleicht alle unterstützten Architekturen (`cnn`, `resnet`, `convgru`, `vit`, `snn`) unter identischen Bedingungen auf demselben `manifest.csv`-Datensatz und erstellt eine Vergleichstabelle sowie `outputs/visualizations/model_benchmark_comparison.json` und `.png` (ROC-AUC, PR-AUC, Recall, Specificity, Parameteranzahl, CPU-Latenz).
+
+```powershell
+python -m src.benchmark_models `
+  --manifest data/synthetic_events/manifest.csv `
+  --archs cnn resnet convgru vit snn --epochs 15
+```
+
+---
+
+### 3.6 `src/evaluate.py` – Test-Evaluierung, SOP/Sparsity-Analyse, Spiking Grad-CAM & OOD-Test
+
+Wertet einen gespeicherten Checkpoint umfassend auf einem Test-Split aus:
+- Gesamtmetriken (`ROC-AUC`, `PR-AUC`, `F1`, `Recall`, `Specificity`, Confusion Matrix)
+- Aufschlüsselung nach Schadens-Subtyp (`coreoutH`, `coreoutSL`, `fray_chafing`, `cut_strand`, `necking_wear`)
+- **Neuromorphe Effizienzmetriken (bei SNN):** Mittlere PLIF-Feuerrate pro Schicht, Synaptic Operations (`SOPs`) vs. dichte `MACs` und kumulative Genauigkeit über die SNN-Zeitschritte `t = 1..T`
+- **CPU-Inferenzlatenz** (Single-Window Benchmark)
+- **Visualisierungen:** `eval_diagnostics.png`, `gradcam_examples.png`, `snn_spike_activity.png`
+- **Optionaler Out-of-Distribution-(OOD-)Test (`--include-extra-ood`)** auf `extra.zip`
+
+```powershell
+python -m src.evaluate `
+  --checkpoint outputs/checkpoints/snn_pretrained_best.pt `
+  --manifest data/synthetic_events/manifest.csv `
+  --split test --include-extra-ood
+```
+
+---
+
+### 3.7 `src/infer_stream.py` – Kontinuierliche Constant-Event-Count (CEC) Stream-Inferenz
+
+Führt eine geschwindigkeitsinvariante **Sliding-Window-Inferenz** über eine kontinuierliche Event-Aufnahme (`.h5`, `.dat`, `.raw`, `.npz`, `.csv`, `.aedat4`) aus. Jedes Fenster enthält exakt `--window-events` Events (Standard: `60000`) mit einem Vorschub von `--stride-events` (Standard: `30000`).
+- Gibt alle erkannten Schadens-Zeitintervalle `[start_ms, end_ms]` mit Spitzenwahrscheinlichkeit aus.
+- Speichert den Zeitverlauf und ein Event-Spektrogramm als Plot (`outputs/visualizations/stream_inference_timeline.png`) sowie alle Fenster-Vorhersagen als JSON.
+
+```powershell
+# Stream-Inferenz auf dem 1,1s Demo-Windenstream mit Ground-Truth-Abgleich
+python -m src.infer_stream `
+  --checkpoint outputs/checkpoints/snn_finetuned_demo_best.pt `
+  --input data/real_events_demo/continuous_winch_pass.h5 `
+  --gt data/real_events_demo/continuous_winch_pass_gt.json `
+  --window-events 60000 --stride-events 30000
+
+# Stream-Inferenz auf einer eigenen mit show_imx636_feed.py aufgenommenen IMX636-Datei
+python -m src.infer_stream `
+  --checkpoint outputs/checkpoints/snn_pretrained_best.pt `
+  --input data/recordings/seil_test_01.h5 `
+  --window-events 80000 --stride-events 40000
+```
+
+---
+
+## 4. Blender 4.x / 5.x Prophesee EVK3 (IMX636) 3D-Simulator (`blender_sim/`)
+
+Das Modul `blender_sim/` simuliert einen realistischen Flugplatz-Prüfstand bzw. ein mit `~30 km/h` über eine Wiese fahrendes Seil-Zugfahrzeug mit einer **Prophesee EVK3-HD (Sony IMX636, 1280×720, 4,86 µm Pixel, CS-Mount-Optik)**.
+
+### 4.1 `blender_sim/run_batch.py` – Batch-Orchestrierung für 3D-Seil- & Zugfahrzeug-Simulation
+
+Steuert den gesamten zweistufigen Simulationsprozess:
+1. Headless-Rendering von linearen 16-Bit-OpenEXR-HDR-Frames in Blender (`render_clip.py`) für **4 Seilarten** (`dyneema_braid_12`, `kernmantle_sheathed`, `twisted_3strand`, `steel_wire_6strand`) und **6 Zustandsklassen** (`intact`, `core_out`, `fray_chafing`, `cut_strand`, `necking_wear`, `splice_or_dirt_intact`).
+2. Konvertierung der linearen HDR-Irradianz-Frames in asynchrone Prophesee-IMX636-Events (`.h5` & `.dat`) inkl. 3D→2D-Bounding-Box-Ground-Truth (`*_gt.json`), `manifest.csv` und Vorschau-Grafiken.
+3. Unterstützt automatisches **Clip- & Frame-Resume**, falls ein langer Batch unterbrochen wurde.
+
+```powershell
+# Schneller 12-Clip-Prototyp über alle 6 Klassen & 4 Seilarten
+python -m blender_sim.run_batch --prototype --render-scale 25 --num-frames 6 --taa-samples 2
+
+# Gezielt eine Seilart (z. B. 6-litziges Stahlseil) auf fahrendem Zugfahrzeug simulieren
+python -m blender_sim.run_batch --num-clips 40 --cable-type steel_wire_6strand --mounting-mode vehicle_active
+```
+
+### 4.2 `blender_sim/render_clip.py` – Headless Blender OpenEXR-Renderer + 3D→2D Ground-Truth
+
+Wird normalerweise automatisch von `run_batch.py` über `blender --background --python blender_sim/render_clip.py -- ...` gestartet, kann aber auch einzeln für einen spezifischen Clip aufgerufen werden, um lineare EXR-Frames und die `clip_meta.json` (inkl. 2D-Schadens-Bounding-Boxen in Sensorpixeln) zu erzeugen.
+
+### 4.3 `blender_sim/exr_to_prophesee.py` – HDR-EXR zu IMX636 Events (`.h5` & `.dat`) Konverter
+
+Konvertiert einen Ordner linearer OpenEXR-Frames über das physikalische IMX636-Pixelmodell (logarithmische Photorezeptor-Antwort, IIR-Tiefpass, asymmetrische ON/OFF-Kontrastschwellen, Pixel-zu-Pixel-Mismatch, Refraktärzeit, Trail-Filter & Event Rate Controller) in `.h5`- und Prophesee-`.dat`-Dateien.
+
+```powershell
+python -m blender_sim.exr_to_prophesee `
+  --exr-dir data/blender_evk3_events/tmp_exr/clip_0000 `
+  --out-h5 data/blender_evk3_events/train/damaged/clip_0000.h5 `
+  --out-dat data/blender_evk3_events/train/damaged/clip_0000.dat `
+  --cleanup-exr
+```
+
+---
+
+## 5. Unterstützte Event-Dateiformate (`src/event_io.py`)
+
+Alle Skripte im Projekt nutzen die zentrale I/O-Schicht `src/event_io.py` (`load_events` / `save_events`):
+
+| Dateiendung | Lesen | Schreiben | Beschreibung |
+| :--- | :---: | :---: | :--- |
+| **`.h5` / `.hdf5`** | Ja | Ja | Primäres Pipeline- & `v2e`-Format: Dataset `events` der Form `(N, 4)` mit Spalten `[t_us, x, y, p]` (`int64`, `gzip`-komprimiert) + HDF5-Attribute `width`, `height`, `num_events`, `duration_us`. Unterstützt beim Lesen auch strukturierte Prophesee-HDF5-Dateien (`/CD/events`). |
+| **`.dat`** | Ja | Ja | Prophesee EVT2 CD Binary Format (pure Python, funktioniert auch ohne installiertes Metavision SDK). |
+| **`.raw`** | Ja | Ja (Live) | Natives Prophesee Hardware-RAW-Format (`EVT3` / `EVT21`). Lesen über `metavision_core.event_io.EventsIterator`, Live-Mitschreiben in `show_imx636_feed.py` über `i_events_stream.log_raw_data(...)`. |
+| **`.npz`** | Ja | Ja | Komprimiertes NumPy-Archiv mit Arrays `x`, `y`, `t`, `p`, `width`, `height`. |
+| **`.csv`** | Ja | Ja | CSV-Textdatei mit Header `x,y,t,p` (erkennt beim Einlesen automatisch auch `t,x,y,p`). |
+| **`.aedat4`** | Ja | – | iniVation DV / DAVIS Format (via `aedat` oder `dv_processing`). |
