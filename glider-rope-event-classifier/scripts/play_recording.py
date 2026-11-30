@@ -1,41 +1,49 @@
-"""Interaktiver Player zum Abspielen von Event-Aufnahmen (.h5, .hdf5, .dat, .raw, .npz, .csv, .aedat4).
+"""Interaktiver Player zum Abspielen von Event-Aufnahmen (.h5, .hdf5, .dat, .raw, .npz, .csv, .aedat4)
+inkl. automatischer, zeitsynchronisierter Dual-Wiedergabe mit parallelen RGB-Videos (`*_rgb.mp4`).
 
 Funktionen:
   - Öffnet automatisch die neueste Aufnahme aus `data/recordings/`, falls keine Datei über `-i/--input` angegeben wird.
-  - Unterstützt alle Projekt- und Kameraformate (.h5, .dat, .raw, .npz, .csv, .aedat4).
+  - Erkennt automatisch zugehörige RGB-Videos (`*_rgb.mp4` / `*_rgb.avi`), Timestamps (`*_rgb_timestamps.csv`)
+    und Sync-Metadaten (`*_sync.json`) und spielt Event-Stream + RGB-Kamera nebeneinander synchron ab.
   - Interaktive Wiedergabesteuerung im Fenster:
       [LEERTASTE]       : Pause / Weiter
-      [Pfeil Rechts/D]  : +1 Frame / Zeitschritt vorwärts (im Pause-Modus Einzelbildschritt)
-      [Pfeil Links/A]   : -1 Frame / Zeitschritt rückwärts
-      [Pfeil Oben/W]    : Wiedergabegeschwindigkeit erhöhen (0.1x .. 4.0x)
+      [V]               : Ansicht umschalten (DUAL -> EVENT -> RGB), falls RGB-Video vorhanden
+      [Pfeil Rechts/D]  : +1 Zeitschritt vorwärts (im Pause-Modus Einzelbildschritt)
+      [Pfeil Links/A]   : -1 Zeitschritt rückwärts
+      [Pfeil Oben/W]    : Wiedergabegeschwindigkeit erhöhen (0.05x .. 4.0x)
       [Pfeil Unten/S]   : Wiedergabegeschwindigkeit verringern (Zeitlupe)
       [+ / -]           : Akkumulationszeit (Belichtungsfenster in ms) vergrößern / verkleinern
       [C]               : Farbpalette wechseln (Dark -> CoolWarm -> Gray -> Light)
       [L]               : Loop-Modus (Endlosschleife) an/aus
+      [H]               : HUD-Overlay ein-/ausblenden
       [0 / R]           : Zurück zum Anfang springen
       [Maus-Trackball]  : Direktes Springen auf der Zeitleiste (Timeline-Slider)
       [Q / ESC]         : Player beenden
 
 Beispiele:
-  # 1. Automatisch die zuletzt aufgenommene Datei in data/recordings/ abspielen:
-  & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py
+  # 1. Automatisch die zuletzt aufgenommene Datei in data/recordings/ abspielen (inkl. RGB falls vorhanden):
+  & "C:\\tmp\\prophesee\\py3venv\\Scripts\\python.exe" scripts/play_recording.py
 
-  # 2. Eine bestimmte .h5-, .dat- oder .raw-Aufnahme abspielen:
-  & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py -i data/recordings/seil_test_01.h5
+  # 2. Eine bestimmte Aufnahme abspielen:
+  & "C:\\tmp\\prophesee\\py3venv\\Scripts\\python.exe" scripts/play_recording.py -i data/recordings/seil_test_01.h5
 
   # 3. In Zeitlupe (0.25x) mit 10 ms Akkumulationsfenster abspielen:
-  & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py -i data/recordings/seil_test_01.h5 --speed 0.25 --accumulation-ms 10
+  & "C:\\tmp\\prophesee\\py3venv\\Scripts\\python.exe" scripts/play_recording.py -i data/recordings/seil_test_01.h5 --speed 0.25 --accumulation-ms 10
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
+import json
 import os
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import cv2
+import h5py
 import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -101,25 +109,38 @@ COLOR_SCHEMES: dict[str, tuple[tuple[int, int, int], tuple[int, int, int], tuple
 }
 PALETTE_NAMES = list(COLOR_SCHEMES.keys())
 SPEED_PRESETS = [0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0]
+VIEW_MODES = ("dual", "event", "rgb")
 
 
 def _find_latest_recording(recordings_dir: Path) -> Path:
-    """Sucht die neueste Event-Aufnahme im Ordner `data/recordings/` (oder im Projekt)."""
-    exts = {".h5", ".hdf5", ".dat", ".raw", ".npz", ".csv", ".aedat4"}
-    candidates: list[Path] = []
-    if recordings_dir.exists():
-        candidates = [p for p in recordings_dir.rglob("*") if p.is_file() and p.suffix.lower() in exts]
+    """Sucht die neueste Event-Aufnahme im Ordner `data/recordings/` (unter Ausschluss von Metadaten-CSVs)."""
+    primary_exts = {".h5", ".hdf5", ".dat", ".raw", ".npz", ".aedat4"}
+    all_exts = primary_exts | {".csv"}
+
+    def _collect(folder: Path) -> list[Path]:
+        if not folder.exists():
+            return []
+        files = [
+            p
+            for p in folder.rglob("*")
+            if p.is_file()
+            and p.suffix.lower() in all_exts
+            and not p.name.lower().endswith("_rgb_timestamps.csv")
+        ]
+        primary = [p for p in files if p.suffix.lower() in primary_exts]
+        return primary if primary else files
+
+    candidates = _collect(recordings_dir)
     if not candidates:
-        fallback_dirs = [
+        for d in (
             PROJECT_ROOT / "data" / "blender_evk3_events",
             PROJECT_ROOT / "data" / "real_events_demo",
             PROJECT_ROOT / "data" / "synthetic_events",
-        ]
-        for d in fallback_dirs:
-            if d.exists():
-                candidates.extend(p for p in d.rglob("*") if p.is_file() and p.suffix.lower() in exts)
-                if candidates:
-                    break
+        ):
+            candidates = _collect(d)
+            if candidates:
+                break
+
     if not candidates:
         raise FileNotFoundError(
             f"Keine Aufnahme unter '{recordings_dir}' gefunden. "
@@ -127,6 +148,163 @@ def _find_latest_recording(recordings_dir: Path) -> Path:
         )
     candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     return candidates[0]
+
+
+def _load_rgb_timestamps_csv(ts_path: Path) -> np.ndarray | None:
+    if not ts_path.exists():
+        return None
+    vals: list[int] = []
+    with open(ts_path, "r", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            if "t_rel_us" in row and row["t_rel_us"] != "":
+                vals.append(int(float(row["t_rel_us"])))
+    return np.asarray(vals, dtype=np.int64) if vals else None
+
+
+def _find_companion_rgb(
+    event_path: Path,
+    explicit_rgb_video: str | None = None,
+) -> dict[str, Any] | None:
+    """Sucht zugehöriges RGB-Video, Frame-Timestamps und Sync-Metadaten zu einer Event-Datei."""
+    parent = event_path.parent
+    stem = event_path.stem
+
+    sync_path: Path | None = parent / f"{stem}_sync.json"
+    if not sync_path.exists():
+        sync_path = None
+
+    ts_path: Path | None = parent / f"{stem}_rgb_timestamps.csv"
+    if not ts_path.exists():
+        ts_path = None
+
+    video_path: Path | None = Path(explicit_rgb_video) if explicit_rgb_video else None
+    event_start_offset_us = 0
+    camera_name = "USB RGB"
+
+    # 1. Aus HDF5-Attributen lesen (falls vorhanden)
+    if event_path.suffix.lower() in {".h5", ".hdf5"} and event_path.exists():
+        try:
+            with h5py.File(event_path, "r") as f:
+                if video_path is None and "rgb_video_file" in f.attrs:
+                    cand = parent / str(f.attrs["rgb_video_file"])
+                    if cand.exists():
+                        video_path = cand
+                if ts_path is None and "rgb_timestamps_file" in f.attrs:
+                    cand = parent / str(f.attrs["rgb_timestamps_file"])
+                    if cand.exists():
+                        ts_path = cand
+                if sync_path is None and "sync_file" in f.attrs:
+                    cand = parent / str(f.attrs["sync_file"])
+                    if cand.exists():
+                        sync_path = cand
+                if "event_start_offset_us" in f.attrs:
+                    event_start_offset_us = int(f.attrs["event_start_offset_us"])
+                if "rgb_camera_name" in f.attrs:
+                    camera_name = str(f.attrs["rgb_camera_name"])
+        except Exception:
+            pass
+
+    # 2. Aus _sync.json lesen (falls vorhanden)
+    if sync_path is not None and sync_path.exists():
+        try:
+            with open(sync_path, "r", encoding="utf-8") as f:
+                sync_data = json.load(f)
+            ev_meta = sync_data.get("event", {})
+            rgb_meta = sync_data.get("rgb", {})
+            if "first_event_offset_us" in ev_meta:
+                event_start_offset_us = int(ev_meta["first_event_offset_us"])
+            if "camera_name" in rgb_meta:
+                camera_name = str(rgb_meta["camera_name"])
+            if video_path is None and rgb_meta.get("video_file"):
+                cand = parent / str(rgb_meta["video_file"])
+                if cand.exists():
+                    video_path = cand
+            if ts_path is None and rgb_meta.get("timestamps_file"):
+                cand = parent / str(rgb_meta["timestamps_file"])
+                if cand.exists():
+                    ts_path = cand
+        except Exception:
+            pass
+
+    # 3. Standard-Dateinamen prüfen
+    if video_path is None:
+        for ext in (".mp4", ".avi", ".mkv"):
+            cand = parent / f"{stem}_rgb{ext}"
+            if cand.exists():
+                video_path = cand
+                break
+
+    if video_path is None or not video_path.exists():
+        return None
+
+    rgb_ts_us = _load_rgb_timestamps_csv(ts_path) if ts_path is not None else None
+    if rgb_ts_us is not None:
+        rgb_ts_us = rgb_ts_us - int(event_start_offset_us)
+
+    return {
+        "video_path": video_path,
+        "timestamps_path": ts_path,
+        "sync_path": sync_path,
+        "rgb_ts_us": rgb_ts_us,
+        "camera_name": camera_name,
+        "event_start_offset_us": event_start_offset_us,
+    }
+
+
+class RGBVideoReader:
+    """Effizienter synchronisierter Frame-Reader für das Begleit-RGB-Video."""
+
+    def __init__(self, video_path: Path, rgb_ts_us: np.ndarray | None = None) -> None:
+        self.video_path = Path(video_path)
+        self._cap = cv2.VideoCapture(str(self.video_path))
+        if not self._cap.isOpened():
+            raise OSError(f"Konnte RGB-Video '{self.video_path}' nicht öffnen!")
+
+        self.width = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 640
+        self.height = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
+        self.fps = float(self._cap.get(cv2.CAP_PROP_FPS)) or 30.0
+        prop_count = int(self._cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+        if rgb_ts_us is not None and rgb_ts_us.size > 0:
+            self.rgb_ts_us = rgb_ts_us
+            self.num_frames = min(prop_count, int(rgb_ts_us.size)) if prop_count > 0 else int(rgb_ts_us.size)
+        else:
+            self.num_frames = max(1, prop_count)
+            dt_us = 1_000_000.0 / max(1.0, self.fps)
+            self.rgb_ts_us = np.round(np.arange(self.num_frames, dtype=np.float64) * dt_us).astype(np.int64)
+
+        self.last_frame_idx = -1
+        self.last_frame: np.ndarray | None = None
+
+    def get_frame_for_time_us(self, cur_rel_us: int) -> tuple[np.ndarray | None, int]:
+        if self.num_frames <= 0:
+            return None, 0
+        idx = int(np.searchsorted(self.rgb_ts_us, cur_rel_us, side="right")) - 1
+        idx = max(0, min(self.num_frames - 1, idx))
+
+        if idx == self.last_frame_idx and self.last_frame is not None:
+            return self.last_frame, idx
+
+        if idx != self.last_frame_idx + 1:
+            self._cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+
+        ret, frame = self._cap.read()
+        if ret and frame is not None:
+            self.last_frame_idx = idx
+            self.last_frame = frame
+        elif self.last_frame is None:
+            self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            ret2, fr2 = self._cap.read()
+            if ret2 and fr2 is not None:
+                self.last_frame_idx = 0
+                self.last_frame = fr2
+        return self.last_frame, max(0, self.last_frame_idx)
+
+    def release(self) -> None:
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None  # type: ignore[assignment]
 
 
 def _render_event_slice_bgr(
@@ -154,6 +332,14 @@ def _render_event_slice_bgr(
             frame[ys[on_mask], xs[on_mask]] = on_bgr
 
     return frame
+
+
+def _resize_to_height(frame: np.ndarray, target_h: int, interp: int) -> np.ndarray:
+    fh, fw = frame.shape[:2]
+    if fh == target_h:
+        return frame
+    new_w = max(1, int(round(fw * (target_h / float(max(1, fh))))))
+    return cv2.resize(frame, (new_w, target_h), interpolation=interp)
 
 
 def _play_raw_with_metavision_ui(
@@ -240,13 +426,23 @@ def _play_raw_with_metavision_ui(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Interaktiver Event-Player für Aufnahmen (.h5, .dat, .raw, .npz, .csv, .aedat4)"
+        description="Interaktiver Event-Player für Aufnahmen (.h5, .dat, .raw, .npz, .csv, .aedat4) inkl. synchronisiertem RGB-Video"
     )
     parser.add_argument(
         "-i",
         "--input",
         default=None,
-        help="Pfad zur Aufnahme (.h5/.dat/.raw/.npz/.csv). Wenn leer: neueste Datei aus data/recordings/",
+        help="Pfad zur Event-Aufnahme (.h5/.dat/.raw/.npz/.csv). Wenn leer: neueste Datei aus data/recordings/",
+    )
+    parser.add_argument(
+        "--rgb-video",
+        default=None,
+        help="Optionaler Pfad zu einem zugehörigen RGB-Video (Standard: automatische Erkennung über *_rgb.mp4 / *_sync.json)",
+    )
+    parser.add_argument(
+        "--no-rgb",
+        action="store_true",
+        help="Deaktiviert die automatische Begleit-RGB-Wiedergabe",
     )
     parser.add_argument(
         "--recordings-dir",
@@ -257,7 +453,7 @@ def parse_args() -> argparse.Namespace:
         "--accumulation-ms",
         type=float,
         default=20.0,
-        help="Akkumulationszeit pro angezeigtem Frame in Millisekunden (Standard: 20.0 ms)",
+        help="Akkumulationszeit pro angezeigtem Event-Frame in Millisekunden (Standard: 20.0 ms)",
     )
     parser.add_argument(
         "--fps",
@@ -281,7 +477,7 @@ def parse_args() -> argparse.Namespace:
         "--scale",
         type=float,
         default=0.0,
-        help="Skalierungsfaktor für kleine Auflösungen (0 = automatisch auf mind. 640px Breite skalieren)",
+        help="Skalierungsfaktor für kleine Auflösungen (0 = automatisch)",
     )
     parser.add_argument(
         "--no-loop",
@@ -327,6 +523,18 @@ def main() -> None:
         print(f"[WARN] Die Datei '{file_path}' enthält 0 Events!")
         return
 
+    # Zugehöriges RGB-Video suchen (falls vorhanden und nicht --no-rgb)
+    rgb_reader: RGBVideoReader | None = None
+    rgb_info: dict[str, Any] | None = None
+    if not args.no_rgb:
+        rgb_info = _find_companion_rgb(file_path, explicit_rgb_video=args.rgb_video)
+        if rgb_info is not None:
+            try:
+                rgb_reader = RGBVideoReader(rgb_info["video_path"], rgb_ts_us=rgb_info["rgb_ts_us"])
+            except Exception as exc:
+                print(f"[WARN] Konnte Begleit-RGB-Video nicht laden ({exc}). Spiele nur Events ab.")
+                rgb_reader = None
+
     t_min = int(ev.t[0])
     t_max = int(ev.t[-1])
     duration_us = max(1, t_max - t_min)
@@ -335,13 +543,20 @@ def main() -> None:
     off_count = n_events - on_count
 
     print("--------------------------------------------------------------------------------")
-    print(f"Datei         : {file_path.name}")
+    print(f"Event-Datei   : {file_path.name}")
     print(f"Auflösung     : {ev.width} x {ev.height}")
     print(f"Events gesamt : {n_events:,}  (ON: {on_count:,} | OFF: {off_count:,})")
     print(f"Dauer         : {duration_ms:.2f} ms ({duration_us / 1e6:.2f} s)")
+    if rgb_reader is not None and rgb_info is not None:
+        print(
+            f"RGB-Video     : {rgb_reader.video_path.name} "
+            f"({rgb_reader.width} x {rgb_reader.height}, {rgb_reader.num_frames} Frames @ {rgb_reader.fps:.1f} FPS)"
+        )
     print("--------------------------------------------------------------------------------")
     print("Steuerung im Player-Fenster:")
     print("  [LEERTASTE]       : Pause / Weiter")
+    if rgb_reader is not None:
+        print("  [V]               : Ansicht wechseln (DUAL / EVENT / RGB)")
     print("  [Pfeil Links/A]   : Rückwärts spulen / Einzelbild zurück")
     print("  [Pfeil Rechts/D]  : Vorwärts spulen / Einzelbild vor")
     print("  [Pfeil Oben/W]    : Schneller abspielen")
@@ -354,18 +569,43 @@ def main() -> None:
     print("  [Q / ESC]         : Beenden")
     print("--------------------------------------------------------------------------------")
 
-    # Automatische Skalierung für kleine Auflösungen (z. B. 128x96 oder 160x120)
+    # Anzeigegröße berechnen
     if args.scale > 0:
         scale = float(args.scale)
+    elif rgb_reader is not None:
+        # In Dual-Ansicht kompakte Breite (~1280-1440 px) anstreben
+        scale = max(0.5, min(3.0, 640.0 / float(max(1, ev.width))))
     else:
         scale = max(1.0, min(4.0, round(720.0 / max(1, ev.width))))
 
-    disp_w = int(round(ev.width * scale))
-    disp_h = int(round(ev.height * scale))
+    disp_ev_w = max(1, int(round(ev.width * scale)))
+    disp_ev_h = max(1, int(round(ev.height * scale)))
 
-    win_name = f"Event Recording Player - {file_path.name} ({ev.width}x{ev.height})"
-    cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
-    cv2.resizeWindow(win_name, disp_w, disp_h)
+    view_mode_idx = 0  # 0="dual", 1="event", 2="rgb"
+    if rgb_reader is None:
+        view_mode_idx = 1
+
+    def _calc_window_size(mode_name: str) -> tuple[int, int]:
+        if mode_name == "dual" and rgb_reader is not None:
+            rgb_w = max(1, int(round(rgb_reader.width * (disp_ev_h / float(max(1, rgb_reader.height))))))
+            total_w = disp_ev_w + rgb_w
+            if total_w > 1440:
+                shrink = 1440.0 / float(total_w)
+                return max(640, int(round(total_w * shrink))), max(240, int(round(disp_ev_h * shrink)))
+            return total_w, disp_ev_h
+        if mode_name == "rgb" and rgb_reader is not None:
+            rgb_w = max(1, int(round(rgb_reader.width * (disp_ev_h / float(max(1, rgb_reader.height))))))
+            return min(1280, max(640, rgb_w)), disp_ev_h
+        return disp_ev_w, disp_ev_h
+
+    win_title = (
+        f"Dual Recording Player - {file_path.name} + {rgb_reader.video_path.name}"
+        if rgb_reader is not None
+        else f"Event Recording Player - {file_path.name} ({ev.width}x{ev.height})"
+    )
+    cv2.namedWindow(win_title, cv2.WINDOW_NORMAL)
+    init_w, init_h = _calc_window_size(VIEW_MODES[view_mode_idx])
+    cv2.resizeWindow(win_title, init_w, init_h)
 
     palette_idx = PALETTE_NAMES.index(args.palette)
     acc_us = max(500, int(round(args.accumulation_ms * 1000.0)))
@@ -384,114 +624,138 @@ def main() -> None:
             return
         cur_rel_us = int(round((val / float(slider_max)) * duration_us))
 
-    cv2.createTrackbar("Timeline", win_name, 0, slider_max, on_trackbar)
+    cv2.createTrackbar("Timeline", win_title, 0, slider_max, on_trackbar)
 
     last_wall = time.perf_counter()
 
-    while True:
-        # Prüfen, ob das Fenster über das 'X'-Symbol geschlossen wurde
-        if cv2.getWindowProperty(win_name, cv2.WND_PROP_VISIBLE) < 1:
-            break
+    try:
+        while True:
+            if cv2.getWindowProperty(win_title, cv2.WND_PROP_VISIBLE) < 1:
+                break
 
-        now_wall = time.perf_counter()
-        dt_wall = now_wall - last_wall
-        last_wall = now_wall
+            now_wall = time.perf_counter()
+            dt_wall = now_wall - last_wall
+            last_wall = now_wall
 
-        if not paused:
-            step_us = int(round(dt_wall * 1_000_000.0 * speed))
-            cur_rel_us += max(1, step_us)
-            if cur_rel_us > duration_us:
-                if loop:
-                    cur_rel_us = 0
+            if not paused:
+                step_us = int(round(dt_wall * 1_000_000.0 * speed))
+                cur_rel_us += max(1, step_us)
+                if cur_rel_us > duration_us:
+                    if loop:
+                        cur_rel_us = 0
+                    else:
+                        cur_rel_us = duration_us
+                        paused = True
+
+            t_cur = t_min + cur_rel_us
+            t_lo = max(t_min, t_cur - acc_us)
+            i0 = int(np.searchsorted(ev.t, t_lo, side="left"))
+            i1 = int(np.searchsorted(ev.t, t_cur, side="right"))
+
+            palette_name = PALETTE_NAMES[palette_idx]
+            ev_frame = _render_event_slice_bgr(ev, i0, i1, palette_name=palette_name)
+            if scale != 1.0:
+                interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_NEAREST
+                ev_frame = cv2.resize(ev_frame, (disp_ev_w, disp_ev_h), interpolation=interp)
+
+            view_mode = VIEW_MODES[view_mode_idx]
+            rgb_idx = 0
+            if rgb_reader is not None and view_mode in ("dual", "rgb"):
+                rgb_raw, rgb_idx = rgb_reader.get_frame_for_time_us(cur_rel_us)
+                if rgb_raw is not None:
+                    rgb_disp = _resize_to_height(rgb_raw, disp_ev_h, interpolation_flag := cv2.INTER_AREA if rgb_raw.shape[0] > disp_ev_h else cv2.INTER_LINEAR)
                 else:
-                    cur_rel_us = duration_us
-                    paused = True
+                    rgb_disp = np.zeros_like(ev_frame)
 
-        # Events im Zeitfenster [t_cur - acc_us, t_cur] herausschneiden
-        t_cur = t_min + cur_rel_us
-        t_lo = max(t_min, t_cur - acc_us)
-        i0 = int(np.searchsorted(ev.t, t_lo, side="left"))
-        i1 = int(np.searchsorted(ev.t, t_cur, side="right"))
+                if view_mode == "dual":
+                    frame = np.hstack([ev_frame, rgb_disp])
+                    cv2.line(frame, (ev_frame.shape[1], 0), (ev_frame.shape[1], frame.shape[0]), (75, 80, 90), 2)
+                else:
+                    frame = rgb_disp.copy()
+            else:
+                frame = ev_frame
 
-        palette_name = PALETTE_NAMES[palette_idx]
-        frame = _render_event_slice_bgr(ev, i0, i1, palette_name=palette_name)
+            disp_h, disp_w = frame.shape[:2]
 
-        if scale != 1.0:
-            frame = cv2.resize(frame, (disp_w, disp_h), interpolation=cv2.INTER_NEAREST)
+            slider_pos = int(round((cur_rel_us / float(duration_us)) * slider_max))
+            updating_trackbar = True
+            cv2.setTrackbarPos("Timeline", win_title, min(slider_max, max(0, slider_pos)))
+            updating_trackbar = False
 
-        # Trackbar synchronisieren
-        slider_pos = int(round((cur_rel_us / float(duration_us)) * slider_max))
-        updating_trackbar = True
-        cv2.setTrackbarPos("Timeline", win_name, min(slider_max, max(0, slider_pos)))
-        updating_trackbar = False
+            if show_hud:
+                banner_h = 42
+                overlay = frame[:banner_h, :].copy()
+                cv2.rectangle(frame, (0, 0), (disp_w, banner_h), (18, 18, 18), -1)
+                cv2.addWeighted(frame[:banner_h, :], 0.65, overlay, 0.35, 0, frame[:banner_h, :])
 
-        if show_hud:
-            # Dezenter halbtransparenter Balken oben für gute Lesbarkeit
-            banner_h = 42
-            overlay = frame[:banner_h, :].copy()
-            cv2.rectangle(frame, (0, 0), (disp_w, banner_h), (18, 18, 18), -1)
-            cv2.addWeighted(frame[:banner_h, :], 0.65, overlay, 0.35, 0, frame[:banner_h, :])
+                state_str = "PAUSE" if paused else "PLAY"
+                state_col = (80, 180, 255) if paused else (120, 240, 120)
+                rgb_hud = (
+                    f"  |  View: {view_mode.upper()}  |  RGB #{rgb_idx + 1}/{rgb_reader.num_frames}"
+                    if rgb_reader is not None
+                    else ""
+                )
+                hud_text = (
+                    f"[{state_str}]  t={cur_rel_us / 1000.0:7.1f} / {duration_ms:.1f} ms  |  "
+                    f"Win: {acc_us / 1000.0:.1f} ms ({i1 - i0:,} ev)  |  "
+                    f"Speed: {speed:.2g}x  |  Palette: {palette_name}{rgb_hud}"
+                )
+                cv2.putText(
+                    frame,
+                    hud_text,
+                    (12, 27),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.50 if disp_w < 1100 else 0.54,
+                    state_col,
+                    1,
+                    cv2.LINE_AA,
+                )
 
-            state_str = "PAUSE" if paused else "PLAY"
-            state_col = (80, 180, 255) if paused else (120, 240, 120)
-            hud_text = (
-                f"[{state_str}]  t={cur_rel_us / 1000.0:7.1f} / {duration_ms:.1f} ms  |  "
-                f"Win: {acc_us / 1000.0:.1f} ms ({i1 - i0:,} ev)  |  "
-                f"Speed: {speed:.2g}x  |  Palette: {palette_name}  |  Loop: {'ON' if loop else 'OFF'}"
-            )
-            cv2.putText(
-                frame,
-                hud_text,
-                (14, 27),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.54,
-                state_col,
-                1,
-                cv2.LINE_AA,
-            )
+            cv2.imshow(win_title, frame)
 
-        cv2.imshow(win_name, frame)
+            wait_ms = max(1, int(round(1000.0 / fps)))
+            key = cv2.waitKeyEx(wait_ms)
+            if key == -1:
+                continue
 
-        wait_ms = max(1, int(round(1000.0 / fps)))
-        key = cv2.waitKeyEx(wait_ms)
-        if key == -1:
-            continue
+            low_key = key & 0xFF
+            if low_key in (27, ord("q"), ord("Q")):
+                break
+            elif low_key == ord(" "):
+                paused = not paused
+            elif low_key in (ord("v"), ord("V")) and rgb_reader is not None:
+                view_mode_idx = (view_mode_idx + 1) % len(VIEW_MODES)
+                new_w, new_h = _calc_window_size(VIEW_MODES[view_mode_idx])
+                cv2.resizeWindow(win_title, new_w, new_h)
+            elif low_key in (ord("0"), ord("r"), ord("R")):
+                cur_rel_us = 0
+            elif low_key in (ord("c"), ord("C")):
+                palette_idx = (palette_idx + 1) % len(PALETTE_NAMES)
+            elif low_key in (ord("l"), ord("L")):
+                loop = not loop
+            elif low_key in (ord("h"), ord("H")):
+                show_hud = not show_hud
+            elif low_key in (ord("+"), ord("=")):
+                acc_us = min(500_000, int(round(acc_us * 1.25)))
+            elif low_key in (ord("-"), ord("_")):
+                acc_us = max(500, int(round(acc_us / 1.25)))
+            elif key == 2555904 or low_key in (ord("d"), ord("D")):
+                paused = True
+                cur_rel_us = min(duration_us, cur_rel_us + max(1000, acc_us // 2))
+            elif key == 2424832 or low_key in (ord("a"), ord("A")):
+                paused = True
+                cur_rel_us = max(0, cur_rel_us - max(1000, acc_us // 2))
+            elif key == 2490368 or low_key in (ord("w"), ord("W")):
+                higher = [s for s in SPEED_PRESETS if s > speed + 1e-6]
+                speed = higher[0] if higher else min(8.0, speed * 2.0)
+            elif key == 2621440 or low_key in (ord("s"), ord("S")):
+                lower = [s for s in SPEED_PRESETS if s < speed - 1e-6]
+                speed = lower[-1] if lower else max(0.02, speed * 0.5)
+    finally:
+        if rgb_reader is not None:
+            rgb_reader.release()
+        cv2.destroyAllWindows()
 
-        low_key = key & 0xFF
-        if low_key in (27, ord("q"), ord("Q")):
-            break
-        elif low_key == ord(" "):
-            paused = not paused
-        elif low_key in (ord("0"), ord("r"), ord("R")):
-            cur_rel_us = 0
-        elif low_key in (ord("c"), ord("C")):
-            palette_idx = (palette_idx + 1) % len(PALETTE_NAMES)
-        elif low_key in (ord("l"), ord("L")):
-            loop = not loop
-        elif low_key in (ord("h"), ord("H")):
-            show_hud = not show_hud
-        elif low_key in (ord("+"), ord("=")):
-            acc_us = min(500_000, int(round(acc_us * 1.25)))
-        elif low_key in (ord("-"), ord("_")):
-            acc_us = max(500, int(round(acc_us / 1.25)))
-        # Pfeil Rechts (Windows VK_RIGHT = 0x270000 = 2555904) oder 'd'/'D'
-        elif key == 2555904 or low_key in (ord("d"), ord("D")):
-            paused = True
-            cur_rel_us = min(duration_us, cur_rel_us + max(1000, acc_us // 2))
-        # Pfeil Links (Windows VK_LEFT = 0x250000 = 2424832) oder 'a'/'A'
-        elif key == 2424832 or low_key in (ord("a"), ord("A")):
-            paused = True
-            cur_rel_us = max(0, cur_rel_us - max(1000, acc_us // 2))
-        # Pfeil Oben (Windows VK_UP = 0x260000 = 2490368) oder 'w'/'W'
-        elif key == 2490368 or low_key in (ord("w"), ord("W")):
-            higher = [s for s in SPEED_PRESETS if s > speed + 1e-6]
-            speed = higher[0] if higher else min(8.0, speed * 2.0)
-        # Pfeil Unten (Windows VK_DOWN = 0x280000 = 2621440) oder 's'/'S'
-        elif key == 2621440 or low_key in (ord("s"), ord("S")):
-            lower = [s for s in SPEED_PRESETS if s < speed - 1e-6]
-            speed = lower[-1] if lower else max(0.02, speed * 0.5)
-
-    cv2.destroyAllWindows()
     print("Player beendet.")
 
 

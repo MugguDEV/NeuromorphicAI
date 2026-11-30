@@ -46,8 +46,8 @@ glider-rope-event-classifier/
 │   ├── blender_prophesee_evk3_imx636_plan.md
 │   └── CONVERSATION_HANDOFF.md
 ├── scripts/
-│   ├── show_imx636_feed.py            # Prophesee IMX636 Live-Kamera-Feed & Multi-Format-Recorder (.h5, .dat, .raw, .npz, .csv)
-│   ├── play_recording.py              # Interaktiver Event-Player zum Abspielen von Aufnahmen (.h5, .dat, .raw, .npz, .csv, .aedat4)
+│   ├── show_imx636_feed.py            # Dual-Kamera Live-Feed & Synchronisierter Recorder (IMX636 Event .h5/.dat/.raw/.npz/.csv + USB RGB .mp4)
+│   ├── play_recording.py              # Synchronisierter Dual-Player (Event + RGB nebeneinander) für Aufnahmen (.h5, .dat, .raw, .npz, .csv, .aedat4)
 │   ├── preview_events_video.py        # Rendert GIF-/MP4-Video-Previews aus Event-Dateien (.h5, .dat, .npz, .csv, .raw) & Manifesten
 │   ├── export_event_stream_demo.py    # Erzeugt 3x4-Storyboard, 3D-Event-Wolke, animiertes GIF & SNN-Demo-Streams
 │   └── create_dummy_real_dataset.py   # Erzeugt domänenverschobenes Testset & 1,1s-Windenstream
@@ -127,30 +127,36 @@ Im Aalborg-Datensatz (`by9wy6fxsr` v2) sind `Strand Coreout`-Aufnahmen im Rohbil
 > [!NOTE]
 > Eine **vollständige Referenz aller Skripte, CLI-Parameter und Workflows** befindet sich in **[`docs/SCRIPTS_GUIDE.md`](docs/SCRIPTS_GUIDE.md)**.
 
-### 0. Prophesee IMX636 Live-Kamera-Feed & Multi-Format-Aufnahme (`scripts/show_imx636_feed.py`)
-Zeigt den Live-Feed einer angeschlossenen **Prophesee IMX636 Event-Kamera** (1280×720) über OpenEB / Metavision SDK an und ermöglicht die Live-Aufnahme im **`.h5`-Format** (kompatibel mit der gesamten Trainings- und Inferenz-Pipeline) sowie simultan in **`.dat`**, **`.raw`**, **`.npz`** und **`.csv`**. Die Pfade zur lokalen OpenEB-Kompilierung werden vom Skript automatisch gesetzt.
+### 0. Dual-Kamera Live-Feed & Synchronisierte Aufnahme: Event + RGB (`scripts/show_imx636_feed.py` & `scripts/play_recording.py`)
+Zeigt den Live-Feed einer angeschlossenen **Prophesee IMX636 Event-Kamera** (1280×720) sowie **parallel eine per USB angeschlossene RGB-Kamera** (z. B. `UGREEN Camera`) nebeneinander an und nimmt beide Streams zeitsynchronisiert auf:
+- **Event-Stream:** `.h5` (Standard) sowie optional simultan `.dat`, `.raw`, `.npz` und `.csv`
+- **RGB-Stream:** `<name>_rgb.mp4` + `<name>_rgb_timestamps.csv` + `<name>_sync.json`
 
-- **Tastatursteuerung im Kamerafenster:**
-  - `R` oder `LEERTASTE`: Aufnahme interaktiv starten / stoppen (mit rotem `REC`-Overlay, Laufzeit & Event-Zähler)
+Die Pfade zur lokalen OpenEB-Kompilierung werden vom Skript automatisch gesetzt.
+
+- **Tastatursteuerung im Live-Fenster (`show_imx636_feed.py`):**
+  - `R` oder `LEERTASTE`: Parallele Aufnahme beider Kameras starten / stoppen (roter `REC`-Indikator mit Laufzeit, Events & RGB-Frames)
   - `Q` oder `ESC`: Beenden (laufende Aufnahme wird sauber gespeichert)
 
 ```powershell
-# 1. Interaktiver Live-Feed (Taste 'R' im Fenster startet/stoppt .h5-Aufnahme nach data/recordings/)
+# 1. Angeschlossene RGB-Kameras prüfen
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --list-rgb-cameras
+
+# 2. Dual-Live-Feed anzeigen (Taste 'R' startet/stoppt parallele Event + RGB Aufnahme nach data/recordings/)
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py
 
-# 2. Gleichzeitig als .h5, Prophesee .dat und Hardware-.raw aufnehmen
-& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --formats h5 dat raw
+# 3. Gezielte RGB-Kamera + mehrere Event-Formate (.h5, .dat, .raw) gleichzeitig aufnehmen
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --rgb-camera UGREEN --formats h5 dat raw
 
-# 3. Direkt beim Start 10 Sekunden lang in eine Zieldatei aufnehmen und danach automatisch schließen
+# 4. Direkt beim Start 10 Sekunden Dual-Aufnahme in eine Zieldatei starten und danach schließen
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py `
   --record data/recordings/seil_aufnahme_01.h5 --duration 10 --exit-after-record
 
-# 4. Aufgenommene Datei interaktiv mit Zeitleiste, Pause/Einzelbild & Zeitlupe abspielen
-#    (ohne -i wird automatisch die neueste Aufnahme aus data/recordings/ geladen)
+# 5. Aufgenommene Datei synchronisiert (Event + RGB nebeneinander, Taste 'V' wechselt Ansicht) abspielen
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py -i data/recordings/seil_aufnahme_01.h5 --speed 0.25
 
-# 5. Aufgenommene .h5/.dat-Datei als GIF- oder MP4-Video exportieren
+# 6. Aufgenommene .h5/.dat-Datei als GIF- oder MP4-Video exportieren
 python scripts/preview_events_video.py --input data/recordings/seil_aufnahme_01.h5 --out outputs/seil_aufnahme_01.gif
 ```
 
