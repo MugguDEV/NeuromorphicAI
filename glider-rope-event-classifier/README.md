@@ -135,8 +135,13 @@ Zeigt den Live-Feed einer angeschlossenen **Prophesee IMX636 Event-Kamera** (128
 Die Pfade zur lokalen OpenEB-Kompilierung werden vom Skript automatisch gesetzt.
 
 - **Tastatursteuerung im Live-Fenster (`show_imx636_feed.py`):**
+  - `E`: Direkt umschalten zwischen **nur Event-Kamera (Vollbild)** und **Dual-Ansicht** (beide Kameras nehmen im Hintergrund weiterhin parallel auf!)
+  - `V`: Ansicht zyklisch wechseln (`DUAL` → `EVENT` → `RGB`)
   - `R` oder `LEERTASTE`: Parallele Aufnahme beider Kameras starten / stoppen (roter `REC`-Indikator mit Laufzeit, Events & RGB-Frames)
   - `Q` oder `ESC`: Beenden (laufende Aufnahme wird sauber gespeichert)
+
+> [!TIP]
+> `.h5`-Aufnahmen werden asynchron auf einem Hintergrund-Writer-Thread mit Chunk-aligned `lzf`-Kompression (`--h5-compression lzf`, alternativ `gzip` oder `none`) geschrieben, sodass der Live-Event-Stream verzögerungsfrei bleibt.
 
 ```powershell
 # 1. Angeschlossene RGB-Kameras prüfen

@@ -28,7 +28,8 @@ Das Skript [`scripts/setup_openeb_windows.ps1`](scripts/setup_openeb_windows.ps1
 # 0. Angeschlossene RGB-Kameras prüfen
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py --list-rgb-cameras
 
-# 1. Dual-Live-Feed anzeigen (Event + externe USB-RGB-Kamera nebeneinander; Taste 'R' oder LEERTASTE startet/stoppt Aufnahme)
+# 1. Dual-Live-Feed anzeigen (Event + externe USB-RGB-Kamera nebeneinander;
+#    Taste 'E' = nur Event-Kamera/Dual umschalten, 'V' = Ansicht wechseln, 'R'/LEERTASTE = Aufnahme)
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py
 
 # 2. Gleichzeitig in mehreren Event-Formaten (.h5, .dat, .raw) + parallelem RGB-Video (_rgb.mp4) aufnehmen

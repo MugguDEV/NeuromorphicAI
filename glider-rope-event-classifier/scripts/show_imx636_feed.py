@@ -33,6 +33,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import subprocess
 import sys
@@ -253,6 +254,7 @@ class RGBCameraManager:
             self.height = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or int(req_height)
 
         self._latest_frame: np.ndarray | None = first_frame
+        self._frame_seq: int = 1 if first_frame is not None else 0
         self._frame_lock = threading.Lock()
         self._rec_lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -295,6 +297,7 @@ class RGBCameraManager:
             with self._frame_lock:
                 self._frame_times.append(t_wall_ns)
                 self._latest_frame = frame
+                self._frame_seq += 1
 
             with self._rec_lock:
                 if self._writer is not None:
@@ -312,15 +315,16 @@ class RGBCameraManager:
                     self._rec_last_wall_ns = t_wall_ns
                     self._rec_frame_count += 1
 
-    def get_latest_frame(self) -> tuple[np.ndarray | None, float]:
+    def get_latest_frame(self) -> tuple[np.ndarray | None, float, int]:
         with self._frame_lock:
-            frame = None if self._latest_frame is None else self._latest_frame.copy()
+            frame = self._latest_frame
+            seq = self._frame_seq
             if len(self._frame_times) >= 2:
                 span_s = (self._frame_times[-1] - self._frame_times[0]) / 1e9
                 fps = (len(self._frame_times) - 1) / span_s if span_s > 0.0 else 0.0
             else:
                 fps = 0.0
-        return frame, fps
+        return frame, fps, seq
 
     def get_recording_frame_count(self) -> int:
         with self._rec_lock:
@@ -434,9 +438,11 @@ class RGBCameraManager:
 
 
 class StreamingH5Recorder:
-    """Inkrementeller HDF5-Event-Recorder im v2e/Pipeline-Format (Dataset 'events' Nx4 [t_us, x, y, p])."""
+    """Asynchroner, Chunk-optimierter HDF5-Event-Recorder (Dataset 'events' Nx4 [t_us, x, y, p])."""
 
-    def __init__(self, path: Path, width: int, height: int, compression: str | None = "gzip") -> None:
+    CHUNK_ROWS = 65536
+
+    def __init__(self, path: Path, width: int, height: int, compression: str | None = "lzf") -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.width = int(width)
@@ -447,16 +453,16 @@ class StreamingH5Recorder:
 
         self._file = h5py.File(self.path, "w")
         kwargs: dict[str, Any] = {}
-        if compression:
+        if compression and compression != "none":
             kwargs["compression"] = compression
             if compression == "gzip":
-                kwargs["compression_opts"] = 4
+                kwargs["compression_opts"] = 1
 
         self._ds = self._file.create_dataset(
             "events",
             shape=(0, 4),
             maxshape=(None, 4),
-            chunks=(65536, 4),
+            chunks=(self.CHUNK_ROWS, 4),
             dtype=np.int64,
             **kwargs,
         )
@@ -466,32 +472,79 @@ class StreamingH5Recorder:
         self._file.attrs["sensor"] = "Prophesee IMX636"
         self._file.attrs["created_at"] = datetime.now().isoformat(timespec="seconds")
 
+        self._queue: queue.Queue[np.ndarray | None] = queue.Queue()
+        self._writer_error: BaseException | None = None
+        self._writer_thread = threading.Thread(target=self._writer_loop, name="H5WriterThread", daemon=True)
+        self._writer_thread.start()
+
+    def _writer_loop(self) -> None:
+        buf: list[np.ndarray] = []
+        buf_count = 0
+        written_rows = 0
+        writer_t_first: int | None = None
+
+        def _flush_batch(count_limit: int | None = None) -> None:
+            nonlocal buf, buf_count, written_rows, writer_t_first
+            if buf_count == 0:
+                return
+            merged = buf[0] if len(buf) == 1 else np.concatenate(buf)
+            if count_limit is not None and count_limit < merged.size:
+                to_write = merged[:count_limit]
+                remainder = merged[count_limit:]
+                buf = [remainder]
+                buf_count = int(remainder.size)
+            else:
+                to_write = merged
+                buf = []
+                buf_count = 0
+
+            t = to_write["t"].astype(np.int64)
+            if writer_t_first is None:
+                writer_t_first = int(t[0])
+            block = np.column_stack(
+                [
+                    t - writer_t_first,
+                    to_write["x"].astype(np.int64),
+                    to_write["y"].astype(np.int64),
+                    (to_write["p"] > 0).astype(np.int64),
+                ]
+            )
+            m = int(block.shape[0])
+            new_total = written_rows + m
+            self._ds.resize((new_total, 4))
+            self._ds[written_rows:new_total] = block
+            written_rows = new_total
+
+        try:
+            while True:
+                item = self._queue.get()
+                if item is None:
+                    _flush_batch(None)
+                    break
+                if item.size == 0:
+                    continue
+                buf.append(item)
+                buf_count += int(item.size)
+                if buf_count >= self.CHUNK_ROWS:
+                    aligned = self.CHUNK_ROWS * (buf_count // self.CHUNK_ROWS)
+                    _flush_batch(aligned)
+        except BaseException as exc:  # pragma: no cover - defensive writer error propagation
+            self._writer_error = exc
+
     def append(self, evs: np.ndarray) -> None:
         n = int(evs.size)
         if n == 0:
             return
-        t = evs["t"].astype(np.int64)
         if self.t_first is None:
-            self.t_first = int(t[0])
-        self.t_last = int(t[-1])
-        t_rel = t - self.t_first
-
-        block = np.column_stack(
-            [
-                t_rel,
-                evs["x"].astype(np.int64),
-                evs["y"].astype(np.int64),
-                (evs["p"] > 0).astype(np.int64),
-            ]
-        )
-        old_n = self.total_events
-        new_n = old_n + n
-        self._ds.resize((new_n, 4))
-        self._ds[old_n:new_n] = block
-        self.total_events = new_n
+            self.t_first = int(evs["t"][0])
+        self.t_last = int(evs["t"][-1])
+        self.total_events += n
+        self._queue.put(evs.copy())
 
     def close(self, extra_attrs: dict[str, Any] | None = None) -> Path:
         if self._file is not None:
+            self._queue.put(None)
+            self._writer_thread.join()
             self._file.attrs["num_events"] = int(self.total_events)
             dur_us = int((self.t_last - self.t_first) if (self.t_first is not None and self.t_last is not None) else 0)
             self._file.attrs["duration_us"] = dur_us
@@ -502,6 +555,8 @@ class StreamingH5Recorder:
             self._file.flush()
             self._file.close()
             self._file = None  # type: ignore[assignment]
+            if self._writer_error is not None:
+                raise self._writer_error
         return self.path
 
 
@@ -516,6 +571,7 @@ class MultiFormatRecorder:
         height: int,
         raw_device: Any | None = None,
         rec_start_wall_ns: int | None = None,
+        h5_compression: str = "lzf",
     ) -> None:
         self.base_path = (
             base_path.with_suffix("")
@@ -537,7 +593,13 @@ class MultiFormatRecorder:
 
         self.h5_recorder: StreamingH5Recorder | None = None
         if "h5" in self.formats or "hdf5" in self.formats:
-            self.h5_recorder = StreamingH5Recorder(self.base_path.with_suffix(".h5"), width=width, height=height)
+            comp = None if h5_compression == "none" else h5_compression
+            self.h5_recorder = StreamingH5Recorder(
+                self.base_path.with_suffix(".h5"),
+                width=width,
+                height=height,
+                compression=comp,
+            )
 
         self._need_memory_buffer = any(fmt in self.formats for fmt in ("dat", "npz", "csv"))
         self._chunks_x: list[np.ndarray] = []
@@ -770,6 +832,18 @@ def parse_args() -> argparse.Namespace:
         default=640,
         help="Anzeigebreite pro Kamera-Panel in der Dual-Ansicht (Standard: 640)",
     )
+    parser.add_argument(
+        "--h5-compression",
+        choices=("lzf", "gzip", "none"),
+        default="lzf",
+        help="HDF5-Kompression: 'lzf' (Standard, extrem schnell & verzögerungsfrei), 'gzip' (kleiner), 'none' (unkomprimiert)",
+    )
+    parser.add_argument(
+        "--start-view",
+        choices=("dual", "event", "rgb"),
+        default="dual",
+        help="Start-Ansichtsmodus bei angeschlossener RGB-Kamera (Standard: dual; umschaltbar mit 'E' oder 'V')",
+    )
     return parser.parse_args()
 
 
@@ -857,6 +931,7 @@ def main() -> None:
                 height=height,
                 raw_device=raw_device,
                 rec_start_wall_ns=rec_start_wall_ns,
+                h5_compression=args.h5_compression,
             )
             rgb_info = ""
             if rgb_manager is not None:
@@ -945,22 +1020,34 @@ def main() -> None:
         if args.record:
             start_recording(Path(args.record))
 
-        # 4. Fenster-Layout bestimmen (Dual Side-by-Side vs. Event-Only)
+        # 4. Fenster-Layout bestimmen (Dual Side-by-Side mit Umschaltung Dual/Event/RGB vs. Event-Only)
         dual_mode = rgb_manager is not None
+        view_modes = ("dual", "event", "rgb")
+        live_view_mode = args.start_view if dual_mode else "event"
+
         if dual_mode:
             panel_w = max(320, int(args.panel_width))
-            panel_h = max(240, int(round(panel_w * height / float(width))))
-            banner_h = 44
             win_w = panel_w * 2
-            win_h = panel_h + banner_h
+            content_h = max(240, int(round(win_w * height / float(width))))
+            panel_h = max(180, int(round(panel_w * height / float(width))))
+            banner_h = 44
+            win_h = content_h + banner_h
             win_title = f"OpenEB Dual Feed - IMX636 ({width}x{height}) + {rgb_manager.camera_name}"
         else:
             panel_w = width
             panel_h = height
+            content_h = height
             banner_h = 0
             win_w = width
             win_h = height
             win_title = f"OpenEB - IMX636 Live Feed ({width}x{height})"
+
+        canvas = np.zeros((win_h, win_w, 3), dtype=np.uint8)
+        canvas[:, :] = (12, 14, 18)
+        cached_rgb_seq = -1
+        cached_rgb_mode = ""
+        cached_rgb_img: np.ndarray | None = None
+        cached_rgb_fps = 0.0
 
         with MTWindow(
             title=win_title,
@@ -970,6 +1057,7 @@ def main() -> None:
         ) as window:
 
             def keyboard_cb(key, scancode, action, mods):
+                nonlocal live_view_mode
                 if action != UIAction.RELEASE:
                     return
                 if key == UIKeyEvent.KEY_ESCAPE or key == UIKeyEvent.KEY_Q:
@@ -979,56 +1067,148 @@ def main() -> None:
                         start_recording()
                     else:
                         stop_recording()
+                elif dual_mode and key == UIKeyEvent.KEY_E:
+                    live_view_mode = "dual" if live_view_mode == "event" else "event"
+                    canvas[banner_h:, :] = (12, 14, 18)
+                elif dual_mode and key == UIKeyEvent.KEY_V:
+                    idx_cur = view_modes.index(live_view_mode)
+                    live_view_mode = view_modes[(idx_cur + 1) % len(view_modes)]
+                    canvas[banner_h:, :] = (12, 14, 18)
 
             window.set_keyboard_callback(keyboard_cb)
 
             def on_cd_frame_cb(ts, cd_frame):
+                nonlocal cached_rgb_seq, cached_rgb_mode, cached_rgb_img, cached_rgb_fps
                 if dual_mode and rgb_manager is not None:
-                    canvas = np.zeros((win_h, win_w, 3), dtype=np.uint8)
                     canvas[:banner_h, :] = (20, 22, 26)
+                    mode_now = live_view_mode
 
-                    # Linkes Panel: Event-Kamera
-                    ev_panel = cv2.resize(cd_frame, (panel_w, panel_h), interpolation=cv2.INTER_AREA)
-                    cv2.putText(
-                        ev_panel,
-                        f"Event: IMX636 ({width}x{height})",
-                        (12, 26),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.58,
-                        (220, 235, 255),
-                        1,
-                        cv2.LINE_AA,
-                    )
-                    canvas[banner_h:, :panel_w] = ev_panel
-
-                    # Rechtes Panel: Parallele USB-RGB-Kamera
-                    rgb_fr, rgb_fps = rgb_manager.get_latest_frame()
-                    if rgb_fr is not None:
-                        rgb_panel = _resize_letterbox(rgb_fr, panel_w, panel_h)
-                    else:
-                        rgb_panel = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)
+                    if mode_now == "event":
+                        if cd_frame.shape[1] == win_w and cd_frame.shape[0] == content_h:
+                            canvas[banner_h:, :] = cd_frame
+                        else:
+                            cv2.resize(
+                                cd_frame,
+                                (win_w, content_h),
+                                dst=canvas[banner_h:, :],
+                                interpolation=cv2.INTER_LINEAR,
+                            )
                         cv2.putText(
-                            rgb_panel,
-                            "Warte auf RGB-Frame...",
-                            (20, panel_h // 2),
+                            canvas,
+                            f"Event: IMX636 ({width}x{height})  [RGB aktiv im Hintergrund - Taste 'E': Dual]",
+                            (14, banner_h + 28),
                             cv2.FONT_HERSHEY_SIMPLEX,
-                            0.7,
-                            (160, 160, 160),
+                            0.60,
+                            (220, 235, 255),
                             1,
                             cv2.LINE_AA,
                         )
-                    cv2.putText(
-                        rgb_panel,
-                        f"RGB: {rgb_manager.camera_name} ({rgb_manager.width}x{rgb_manager.height} @ {rgb_fps:.1f} FPS)",
-                        (12, 26),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.55,
-                        (255, 240, 180),
-                        1,
-                        cv2.LINE_AA,
-                    )
-                    canvas[banner_h:, panel_w:] = rgb_panel
-                    cv2.line(canvas, (panel_w, banner_h), (panel_w, win_h), (70, 75, 85), 2)
+                    elif mode_now == "rgb":
+                        rgb_fr, rgb_fps, rgb_seq = rgb_manager.get_latest_frame()
+                        if rgb_seq != cached_rgb_seq or cached_rgb_mode != "rgb":
+                            cached_rgb_seq = rgb_seq
+                            cached_rgb_mode = "rgb"
+                            cached_rgb_fps = rgb_fps
+                            cached_rgb_img = (
+                                _resize_letterbox(rgb_fr, win_w, content_h)
+                                if rgb_fr is not None
+                                else None
+                            )
+                        if cached_rgb_img is not None:
+                            canvas[banner_h:, :] = cached_rgb_img
+                        else:
+                            canvas[banner_h:, :] = (12, 14, 18)
+                            cv2.putText(
+                                canvas,
+                                "Warte auf RGB-Frame...",
+                                (24, banner_h + content_h // 2),
+                                cv2.FONT_HERSHEY_SIMPLEX,
+                                0.75,
+                                (160, 160, 160),
+                                1,
+                                cv2.LINE_AA,
+                            )
+                        cv2.putText(
+                            canvas,
+                            f"RGB: {rgb_manager.camera_name} ({rgb_manager.width}x{rgb_manager.height} @ {cached_rgb_fps:.1f} FPS)  [Taste 'V'/'E': Wechseln]",
+                            (14, banner_h + 28),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.60,
+                            (255, 240, 180),
+                            1,
+                            cv2.LINE_AA,
+                        )
+                    else:
+                        y_off = banner_h + (content_h - panel_h) // 2
+                        # Kopfzeilen direkt über den beiden Panels
+                        canvas[banner_h:y_off, :] = (14, 16, 22)
+                        canvas[y_off + panel_h :, :] = (14, 16, 22)
+
+                        cv2.putText(
+                            canvas,
+                            f"Event: IMX636 ({width}x{height})",
+                            (12, max(banner_h + 24, y_off - 14)),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.62,
+                            (220, 235, 255),
+                            1,
+                            cv2.LINE_AA,
+                        )
+
+                        # Linkes Panel: Event-Kamera (INTER_LINEAR für geringe Latenz)
+                        cv2.resize(
+                            cd_frame,
+                            (panel_w, panel_h),
+                            dst=canvas[y_off : y_off + panel_h, :panel_w],
+                            interpolation=cv2.INTER_LINEAR,
+                        )
+
+                        # Rechtes Panel: RGB-Kamera mit Frame-Sequence-Cache
+                        rgb_fr, rgb_fps, rgb_seq = rgb_manager.get_latest_frame()
+                        if rgb_seq != cached_rgb_seq or cached_rgb_mode != "dual":
+                            cached_rgb_seq = rgb_seq
+                            cached_rgb_mode = "dual"
+                            cached_rgb_fps = rgb_fps
+                            cached_rgb_img = (
+                                _resize_letterbox(rgb_fr, panel_w, panel_h)
+                                if rgb_fr is not None
+                                else None
+                            )
+                        if cached_rgb_img is not None:
+                            canvas[y_off : y_off + panel_h, panel_w:] = cached_rgb_img
+                        else:
+                            canvas[y_off : y_off + panel_h, panel_w:] = (18, 20, 26)
+                            cv2.putText(
+                                canvas,
+                                "Warte auf RGB-Frame...",
+                                (panel_w + 20, y_off + panel_h // 2),
+                                cv2.FONT_HERSHEY_SIMPLEX,
+                                0.7,
+                                (160, 160, 160),
+                                1,
+                                cv2.LINE_AA,
+                            )
+                        cv2.putText(
+                            canvas,
+                            f"RGB: {rgb_manager.camera_name} ({rgb_manager.width}x{rgb_manager.height} @ {cached_rgb_fps:.1f} FPS)",
+                            (panel_w + 12, max(banner_h + 24, y_off - 14)),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.58,
+                            (255, 240, 180),
+                            1,
+                            cv2.LINE_AA,
+                        )
+                        cv2.line(canvas, (panel_w, banner_h), (panel_w, win_h), (70, 75, 85), 2)
+                        cv2.putText(
+                            canvas,
+                            "Tipp: Taste 'E' für Vollbild Event-Kamera  |  Taste 'V' für Dual / Event / RGB",
+                            (16, min(win_h - 18, y_off + panel_h + 32)),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.54,
+                            (150, 165, 185),
+                            1,
+                            cv2.LINE_AA,
+                        )
 
                     # Oberes Status-Banner
                     if recorder is not None:
@@ -1039,14 +1219,14 @@ def main() -> None:
                         status_text = (
                             f"REC [{fmt_badge}]  {elapsed_s:5.1f}s  |  "
                             f"Events: {recorder.total_events / 1e6:5.2f}M  |  "
-                            f"RGB: {rgb_cnt} Frames  (Taste 'R': Stop)"
+                            f"RGB: {rgb_cnt} Fr  |  View: {mode_now.upper()} ('E'/'V': Ansicht, 'R': Stop)"
                         )
                         cv2.putText(
                             canvas,
                             status_text,
                             (40, 28),
                             cv2.FONT_HERSHEY_SIMPLEX,
-                            0.60,
+                            0.56,
                             (90, 90, 255),
                             2,
                             cv2.LINE_AA,
@@ -1054,15 +1234,15 @@ def main() -> None:
                     else:
                         cv2.putText(
                             canvas,
-                            "LIVE [DUAL: Event + RGB]  |  'R' / LEERTASTE: Aufnahme starten  |  'Q' / 'ESC': Beenden",
-                            (16, 28),
+                            f"LIVE [View: {mode_now.upper()}]  |  'E': Nur Event / Dual  |  'V': Ansicht  |  'R'/SPACE: Aufnahme  |  'Q'/ESC: Ende",
+                            (14, 28),
                             cv2.FONT_HERSHEY_SIMPLEX,
-                            0.58,
+                            0.53,
                             (180, 230, 180),
                             1,
                             cv2.LINE_AA,
                         )
-                    window.show_async(np.ascontiguousarray(canvas, dtype=np.uint8))
+                    window.show_async(canvas, auto_poll=False)
                 else:
                     display_frame = cd_frame.copy()
                     if recorder is not None:
@@ -1094,15 +1274,18 @@ def main() -> None:
                             1,
                             cv2.LINE_AA,
                         )
-                    window.show_async(display_frame)
+                    window.show_async(display_frame, auto_poll=False)
 
             frame_gen.set_output_callback(on_cd_frame_cb)
 
             print("--------------------------------------------------------------------------------")
             print(f"Live-Feed gestartet! Modus: {'DUAL (Event + RGB)' if dual_mode else 'NUR EVENT-KAMERA'}")
             print("  [R] oder [LEERTASTE] : Parallele Aufnahme starten / stoppen")
+            if dual_mode:
+                print("  [E]                  : Nur Event-Kamera / Dual-Ansicht umschalten")
+                print("  [V]                  : Ansicht wechseln (DUAL -> EVENT -> RGB)")
             print("  [Q] oder [ESC]       : Programm beenden")
-            print(f"  Event-Formate        : {', '.join('.' + f for f in active_formats)}")
+            print(f"  Event-Formate        : {', '.join('.' + f for f in active_formats)} (H5-Kompression: {args.h5_compression})")
             if rgb_manager is not None:
                 print(
                     f"  RGB-Kamera           : [{rgb_manager.camera_index}] {rgb_manager.camera_name} "

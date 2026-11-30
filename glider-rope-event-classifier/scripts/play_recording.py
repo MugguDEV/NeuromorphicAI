@@ -7,6 +7,7 @@ Funktionen:
     und Sync-Metadaten (`*_sync.json`) und spielt Event-Stream + RGB-Kamera nebeneinander synchron ab.
   - Interaktive Wiedergabesteuerung im Fenster:
       [LEERTASTE]       : Pause / Weiter
+      [E]               : Nur Event-Kamera / Dual-Ansicht umschalten (falls RGB-Video vorhanden)
       [V]               : Ansicht umschalten (DUAL -> EVENT -> RGB), falls RGB-Video vorhanden
       [Pfeil Rechts/D]  : +1 Zeitschritt vorwärts (im Pause-Modus Einzelbildschritt)
       [Pfeil Links/A]   : -1 Zeitschritt rückwärts
@@ -556,6 +557,7 @@ def main() -> None:
     print("Steuerung im Player-Fenster:")
     print("  [LEERTASTE]       : Pause / Weiter")
     if rgb_reader is not None:
+        print("  [E]               : Nur Event-Kamera / Dual-Ansicht umschalten")
         print("  [V]               : Ansicht wechseln (DUAL / EVENT / RGB)")
     print("  [Pfeil Links/A]   : Rückwärts spulen / Einzelbild zurück")
     print("  [Pfeil Rechts/D]  : Vorwärts spulen / Einzelbild vor")
@@ -723,6 +725,10 @@ def main() -> None:
                 break
             elif low_key == ord(" "):
                 paused = not paused
+            elif low_key in (ord("e"), ord("E")) and rgb_reader is not None:
+                view_mode_idx = 0 if view_mode_idx == 1 else 1
+                new_w, new_h = _calc_window_size(VIEW_MODES[view_mode_idx])
+                cv2.resizeWindow(win_title, new_w, new_h)
             elif low_key in (ord("v"), ord("V")) and rgb_reader is not None:
                 view_mode_idx = (view_mode_idx + 1) % len(VIEW_MODES)
                 new_w, new_h = _calc_window_size(VIEW_MODES[view_mode_idx])

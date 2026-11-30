@@ -64,6 +64,8 @@ Während der Anzeige können **beide Kameras zeitsynchronisiert** aufgenommen we
 #### Tastatursteuerung im Live-Fenster
 | Taste | Aktion |
 | :--- | :--- |
+| `E` | Schaltet direkt zwischen **Vollbild nur Event-Kamera** (`EVENT`) und **Dual-Ansicht** (`DUAL`) um. **Beide Kameras nehmen im Hintergrund weiterhin parallel auf.** |
+| `V` | Wechselt die Live-Ansicht zyklisch: `DUAL` (nebeneinander) → `EVENT` (Vollbild) → `RGB` (Vollbild). |
 | `R` oder `LEERTASTE` | Startet bzw. stoppt die **parallele Aufnahme beider Kameras** interaktiv (beliebig viele Clips nacheinander möglich). Während der Aufnahme erscheint oben im Banner ein roter `REC`-Indikator mit Laufzeit, Event-Zähler und RGB-Frame-Zähler. |
 | `Q` oder `ESC` | Schließt das Fenster und beendet das Programm (eine laufende Aufnahme wird sauber gespeichert). |
 
@@ -82,7 +84,9 @@ Während der Anzeige können **beide Kameras zeitsynchronisiert** aufgenommen we
 | `--rgb-fps` | `30.0` | Gewünschte Bildrate der RGB-Kamera (Fallback, falls Live-FPS noch nicht gemessen). |
 | `--rgb-codec` | `mp4v` | FourCC-Video-Codec für die RGB-Aufnahme (z. B. `mp4v`, `MJPG`). |
 | `--rgb-container` | `mp4` | Container-Format für das RGB-Video (`mp4` oder `avi`). |
-| `--panel-width` | `640` | Anzeigebreite pro Kamera-Panel in der Dual-Side-by-Side-Ansicht. |
+| `--panel-width` | `640` | Anzeigebreite pro Kamera-Panel in der Dual-Side-by-Side-Ansicht (im Modus `EVENT`/`RGB` wird die volle Fensterbreite genutzt). |
+| `--start-view` | `dual` | Start-Ansichtsmodus bei angeschlossener RGB-Kamera (`dual`, `event` oder `rgb`; im Fenster umschaltbar per `E` oder `V`). |
+| `--h5-compression` | `lzf` | Asynchrone HDF5-Kompression: `lzf` (Standard, extrem schnell für verzögerungsfreie Echtzeitaufnahme), `gzip` (kompakter) oder `none` (unkomprimiert). |
 | `--delta-t` | `10000` (10 ms) | Zeitschritt des `EventsIterator` in Mikrosekunden. |
 | `--accumulation-time` | `20000` (20 ms) | Integrationszeit pro angezeigtem Event-Bild in Mikrosekunden. |
 | `--fps` | `50.0` | Bildwiederholrate der Event-Anzeige. |
@@ -119,7 +123,8 @@ Spielt aufgenommene oder simulierte Event-Dateien (`.h5`, `.hdf5`, `.dat`, `.raw
 | Taste / Steuerung | Aktion |
 | :--- | :--- |
 | `LEERTASTE` | Pause / Weiter |
-| `V` | Ansicht umschalten: `DUAL` (nebeneinander) → `EVENT` → `RGB` (sofern ein RGB-Video vorhanden ist) |
+| `E` | Schaltet direkt zwischen **nur Event-Kamera** (`EVENT`) und **Dual-Ansicht** (`DUAL`) um (sofern RGB-Video vorhanden). |
+| `V` | Ansicht umschalten: `DUAL` (nebeneinander) → `EVENT` → `RGB` (sofern ein RGB-Video vorhanden ist). |
 | `Pfeil Links` oder `A` | Rückwärts spulen / Einzelbildschritt zurück (pausiert automatisch) |
 | `Pfeil Rechts` oder `D` | Vorwärts spulen / Einzelbildschritt vor (pausiert automatisch) |
 | `Pfeil Oben` oder `W` | Wiedergabegeschwindigkeit erhöhen (`0.05x` bis `4.0x`) |
