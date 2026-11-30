@@ -343,6 +343,27 @@ def _resize_to_height(frame: np.ndarray, target_h: int, interp: int) -> np.ndarr
     return cv2.resize(frame, (new_w, target_h), interpolation=interp)
 
 
+def _fit_letterbox(frame: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    """Skaliert `frame` streng seitenverhältnistreu in (target_h, target_w) mit dunklem Rand."""
+    fh, fw = frame.shape[:2]
+    if fw <= 0 or fh <= 0 or target_w <= 0 or target_h <= 0:
+        return frame
+    if fw == target_w and fh == target_h:
+        return frame
+    s = min(target_w / float(fw), target_h / float(fh))
+    new_w = max(1, int(round(fw * s)))
+    new_h = max(1, int(round(fh * s)))
+    interp = cv2.INTER_AREA if s < 1.0 else cv2.INTER_LINEAR
+    resized = cv2.resize(frame, (new_w, new_h), interpolation=interp)
+    if new_w == target_w and new_h == target_h:
+        return resized
+    canvas = np.full((target_h, target_w, 3), (14, 16, 20), dtype=np.uint8)
+    x0 = (target_w - new_w) // 2
+    y0 = (target_h - new_h) // 2
+    canvas[y0 : y0 + new_h, x0 : x0 + new_w] = resized
+    return canvas
+
+
 def _play_raw_with_metavision_ui(
     raw_path: Path,
     accumulation_ms: float,
@@ -571,50 +592,60 @@ def main() -> None:
     print("  [Q / ESC]         : Beenden")
     print("--------------------------------------------------------------------------------")
 
-    # Anzeigegröße berechnen
+    # Anzeigegröße berechnen (Dual-Panel vs. Einzelansicht mit exaktem Seitenverhältnis)
     if args.scale > 0:
-        scale = float(args.scale)
+        dual_scale = float(args.scale)
+        single_scale = float(args.scale)
     elif rgb_reader is not None:
-        # In Dual-Ansicht kompakte Breite (~1280-1440 px) anstreben
-        scale = max(0.5, min(3.0, 640.0 / float(max(1, ev.width))))
+        dual_scale = max(0.5, min(3.0, 640.0 / float(max(1, ev.width))))
+        single_scale = max(1.0, min(4.0, min(1280.0 / float(max(1, ev.width)), 720.0 / float(max(1, ev.height)))))
     else:
-        scale = max(1.0, min(4.0, round(720.0 / max(1, ev.width))))
+        dual_scale = max(1.0, min(4.0, round(720.0 / max(1, ev.width))))
+        single_scale = dual_scale
 
-    disp_ev_w = max(1, int(round(ev.width * scale)))
-    disp_ev_h = max(1, int(round(ev.height * scale)))
+    disp_ev_w = max(1, int(round(ev.width * dual_scale)))
+    disp_ev_h = max(1, int(round(ev.height * dual_scale)))
+    single_ev_w = max(1, int(round(ev.width * single_scale)))
+    single_ev_h = max(1, int(round(ev.height * single_scale)))
 
     view_mode_idx = 0  # 0="dual", 1="event", 2="rgb"
     if rgb_reader is None:
         view_mode_idx = 1
 
-    def _calc_window_size(mode_name: str) -> tuple[int, int]:
+    banner_h = 42
+    show_hud = not args.no_hud
+
+    def _calc_window_size(mode_name: str, hud_visible: bool) -> tuple[int, int]:
+        hud_add = banner_h if hud_visible else 0
         if mode_name == "dual" and rgb_reader is not None:
             rgb_w = max(1, int(round(rgb_reader.width * (disp_ev_h / float(max(1, rgb_reader.height))))))
             total_w = disp_ev_w + rgb_w
             if total_w > 1440:
                 shrink = 1440.0 / float(total_w)
-                return max(640, int(round(total_w * shrink))), max(240, int(round(disp_ev_h * shrink)))
-            return total_w, disp_ev_h
+                return max(640, int(round(total_w * shrink))), max(240, int(round(disp_ev_h * shrink))) + hud_add
+            return total_w, disp_ev_h + hud_add
         if mode_name == "rgb" and rgb_reader is not None:
-            rgb_w = max(1, int(round(rgb_reader.width * (disp_ev_h / float(max(1, rgb_reader.height))))))
-            return min(1280, max(640, rgb_w)), disp_ev_h
-        return disp_ev_w, disp_ev_h
+            if args.scale > 0:
+                rgb_h = disp_ev_h
+            else:
+                rgb_h = max(240, min(720, int(round(rgb_reader.height * min(1280.0 / float(max(1, rgb_reader.width)), 720.0 / float(max(1, rgb_reader.height)))))))
+            rgb_w = max(1, int(round(rgb_reader.width * (rgb_h / float(max(1, rgb_reader.height))))))
+            return rgb_w, rgb_h + hud_add
+        return single_ev_w, single_ev_h + hud_add
 
     win_title = (
         f"Dual Recording Player - {file_path.name} + {rgb_reader.video_path.name}"
         if rgb_reader is not None
         else f"Event Recording Player - {file_path.name} ({ev.width}x{ev.height})"
     )
-    cv2.namedWindow(win_title, cv2.WINDOW_NORMAL)
-    init_w, init_h = _calc_window_size(VIEW_MODES[view_mode_idx])
-    cv2.resizeWindow(win_title, init_w, init_h)
+    cv2.namedWindow(win_title, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+    pending_resize: tuple[int, int] | None = _calc_window_size(VIEW_MODES[view_mode_idx], show_hud)
 
     palette_idx = PALETTE_NAMES.index(args.palette)
     acc_us = max(500, int(round(args.accumulation_ms * 1000.0)))
     speed = float(args.speed)
     fps = max(1.0, float(args.fps))
     paused = False
-    show_hud = not args.no_hud
 
     cur_rel_us = 0
     slider_max = 1000
@@ -654,30 +685,34 @@ def main() -> None:
             i0 = int(np.searchsorted(ev.t, t_lo, side="left"))
             i1 = int(np.searchsorted(ev.t, t_cur, side="right"))
 
-            palette_name = PALETTE_NAMES[palette_idx]
-            ev_frame = _render_event_slice_bgr(ev, i0, i1, palette_name=palette_name)
-            if scale != 1.0:
-                interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_NEAREST
-                ev_frame = cv2.resize(ev_frame, (disp_ev_w, disp_ev_h), interpolation=interp)
-
             view_mode = VIEW_MODES[view_mode_idx]
+            palette_name = PALETTE_NAMES[palette_idx]
+            target_ev_w, target_ev_h = (disp_ev_w, disp_ev_h) if view_mode == "dual" else (single_ev_w, single_ev_h)
+            ev_frame = _render_event_slice_bgr(ev, i0, i1, palette_name=palette_name)
+            if ev_frame.shape[1] != target_ev_w or ev_frame.shape[0] != target_ev_h:
+                ev_interp = cv2.INTER_AREA if target_ev_w < ev.width else cv2.INTER_NEAREST
+                ev_frame = cv2.resize(ev_frame, (target_ev_w, target_ev_h), interpolation=ev_interp)
+
             rgb_idx = 0
             if rgb_reader is not None and view_mode in ("dual", "rgb"):
                 rgb_raw, rgb_idx = rgb_reader.get_frame_for_time_us(cur_rel_us)
-                if rgb_raw is not None:
-                    rgb_disp = _resize_to_height(rgb_raw, disp_ev_h, interpolation_flag := cv2.INTER_AREA if rgb_raw.shape[0] > disp_ev_h else cv2.INTER_LINEAR)
-                else:
-                    rgb_disp = np.zeros_like(ev_frame)
-
                 if view_mode == "dual":
-                    frame = np.hstack([ev_frame, rgb_disp])
-                    cv2.line(frame, (ev_frame.shape[1], 0), (ev_frame.shape[1], frame.shape[0]), (75, 80, 90), 2)
+                    if rgb_raw is not None:
+                        rgb_interp = cv2.INTER_AREA if rgb_raw.shape[0] > disp_ev_h else cv2.INTER_LINEAR
+                        rgb_disp = _resize_to_height(rgb_raw, disp_ev_h, rgb_interp)
+                    else:
+                        rgb_disp = np.zeros_like(ev_frame)
+                    content = np.hstack([ev_frame, rgb_disp])
+                    cv2.line(content, (ev_frame.shape[1], 0), (ev_frame.shape[1], content.shape[0]), (75, 80, 90), 2)
                 else:
-                    frame = rgb_disp.copy()
+                    if rgb_raw is not None:
+                        _, single_rgb_h = _calc_window_size("rgb", False)
+                        rgb_interp = cv2.INTER_AREA if rgb_raw.shape[0] > single_rgb_h else cv2.INTER_LINEAR
+                        content = _resize_to_height(rgb_raw, single_rgb_h, rgb_interp)
+                    else:
+                        content = np.zeros((single_ev_h, single_ev_w, 3), dtype=np.uint8)
             else:
-                frame = ev_frame
-
-            disp_h, disp_w = frame.shape[:2]
+                content = ev_frame
 
             slider_pos = int(round((cur_rel_us / float(duration_us)) * slider_max))
             updating_trackbar = True
@@ -685,11 +720,8 @@ def main() -> None:
             updating_trackbar = False
 
             if show_hud:
-                banner_h = 42
-                overlay = frame[:banner_h, :].copy()
-                cv2.rectangle(frame, (0, 0), (disp_w, banner_h), (18, 18, 18), -1)
-                cv2.addWeighted(frame[:banner_h, :], 0.65, overlay, 0.35, 0, frame[:banner_h, :])
-
+                cw = content.shape[1]
+                banner = np.full((banner_h, cw, 3), (18, 20, 26), dtype=np.uint8)
                 state_str = "PAUSE" if paused else "PLAY"
                 state_col = (80, 180, 255) if paused else (120, 240, 120)
                 rgb_hud = (
@@ -703,17 +735,36 @@ def main() -> None:
                     f"Speed: {speed:.2g}x  |  Palette: {palette_name}{rgb_hud}"
                 )
                 cv2.putText(
-                    frame,
+                    banner,
                     hud_text,
                     (12, 27),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.50 if disp_w < 1100 else 0.54,
+                    0.50 if cw < 1100 else 0.54,
                     state_col,
                     1,
                     cv2.LINE_AA,
                 )
+                frame = np.vstack([banner, content])
+            else:
+                frame = content
 
-            cv2.imshow(win_title, frame)
+            disp_frame = frame
+            if pending_resize is None:
+                try:
+                    _, _, win_w, win_h = cv2.getWindowImageRect(win_title)
+                    fh, fw = frame.shape[:2]
+                    if win_w >= 160 and win_h >= 120 and fw > 0 and fh > 0:
+                        win_ar = win_w / float(win_h)
+                        frm_ar = fw / float(fh)
+                        if abs(win_ar - frm_ar) / frm_ar > 0.015:
+                            disp_frame = _fit_letterbox(frame, win_w, win_h)
+                except cv2.error:
+                    pass
+
+            cv2.imshow(win_title, disp_frame)
+            if pending_resize is not None:
+                cv2.resizeWindow(win_title, pending_resize[0], pending_resize[1])
+                pending_resize = None
 
             wait_ms = max(1, int(round(1000.0 / fps)))
             key = cv2.waitKeyEx(wait_ms)
@@ -727,12 +778,10 @@ def main() -> None:
                 paused = not paused
             elif low_key in (ord("e"), ord("E")) and rgb_reader is not None:
                 view_mode_idx = 0 if view_mode_idx == 1 else 1
-                new_w, new_h = _calc_window_size(VIEW_MODES[view_mode_idx])
-                cv2.resizeWindow(win_title, new_w, new_h)
+                pending_resize = _calc_window_size(VIEW_MODES[view_mode_idx], show_hud)
             elif low_key in (ord("v"), ord("V")) and rgb_reader is not None:
                 view_mode_idx = (view_mode_idx + 1) % len(VIEW_MODES)
-                new_w, new_h = _calc_window_size(VIEW_MODES[view_mode_idx])
-                cv2.resizeWindow(win_title, new_w, new_h)
+                pending_resize = _calc_window_size(VIEW_MODES[view_mode_idx], show_hud)
             elif low_key in (ord("0"), ord("r"), ord("R")):
                 cur_rel_us = 0
             elif low_key in (ord("c"), ord("C")):
@@ -741,6 +790,7 @@ def main() -> None:
                 loop = not loop
             elif low_key in (ord("h"), ord("H")):
                 show_hud = not show_hud
+                pending_resize = _calc_window_size(VIEW_MODES[view_mode_idx], show_hud)
             elif low_key in (ord("+"), ord("=")):
                 acc_us = min(500_000, int(round(acc_us * 1.25)))
             elif low_key in (ord("-"), ord("_")):
