@@ -87,6 +87,9 @@ Während der Anzeige können **beide Kameras zeitsynchronisiert** aufgenommen we
 | `--panel-width` | `640` | Anzeigebreite pro Kamera-Panel in der Dual-Side-by-Side-Ansicht (im Modus `EVENT`/`RGB` wird die volle Fensterbreite genutzt). |
 | `--start-view` | `dual` | Start-Ansichtsmodus bei angeschlossener RGB-Kamera (`dual`, `event` oder `rgb`; im Fenster umschaltbar per `E` oder `V`). |
 | `--h5-compression` | `lzf` | Asynchrone HDF5-Kompression: `lzf` (Standard, extrem schnell für verzögerungsfreie Echtzeitaufnahme), `gzip` (kompakter) oder `none` (unkomprimiert). |
+| `--max-event-rate` | `-1` (Auto) | Hardware-Event-Rate-Controller (ERC) direkt auf dem IMX636 in Events/s (`-1` = aktiviert bei USB 2.0 automatisch `5.000.000` Events/s gegen `InvalidVectBase`-Paketverluste; `0` = aus). |
+| `--antiflicker` | `off` | Hardware-Anti-Flicker-Filter gegen 50/60-Hz-Raumlichtflackern (`100` für Europa, `120` für USA). |
+| `--trail-filter-us` | `0` (aus) | Optionaler Hardware-Trail-Filter (`STC_CUT_TRAIL`) in Mikrosekunden (z. B. `10000` gegen Hintergrundrauschen). |
 | `--delta-t` | `10000` (10 ms) | Zeitschritt des `EventsIterator` in Mikrosekunden. |
 | `--accumulation-time` | `20000` (20 ms) | Integrationszeit pro angezeigtem Event-Bild in Mikrosekunden. |
 | `--fps` | `50.0` | Bildwiederholrate der Event-Anzeige. |
@@ -109,7 +112,14 @@ Während der Anzeige können **beide Kameras zeitsynchronisiert** aufgenommen we
 
 # 5. Nur Event-Kamera ohne parallele RGB-Kamera
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --rgb-camera none
+
+# 6. Mit Anti-Flicker (50 Hz Raumlicht) & Trail-Filter (weniger Events auf USB 2.0)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --antiflicker 100 --trail-filter-us 10000
 ```
+
+> [!NOTE]
+> **Hinweis zu `[HAL][WARNING] Evt3 protocol violation detected: InvalidVectBase` (USB 2.0):**  
+> Wenn die EVK3-IMX636 an einem **USB-2.0-Port (`480 Mbps`)** oder über einen Hub gemeinsam mit der RGB-Kamera betrieben wird, können bei sehr hohen Event-Raten (>5 Mio. Events/s) USB-Pakete verloren gehen. `show_imx636_feed.py` aktiviert bei erkanntem USB 2.0 deshalb automatisch den On-Sensor-Hardware-ERC (`5.0 M Events/s`) und öffnet die Aufnahmedateien vollständig asynchron in den Hintergrund-Threads. Für volle ungedrosselte Bandbreite die IMX636 nach Möglichkeit direkt an einen **USB-3.0-Port** anschließen.
 
 ---
 

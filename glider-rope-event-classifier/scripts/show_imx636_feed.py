@@ -101,6 +101,7 @@ def _configure_openeb_environment() -> None:
 _configure_openeb_environment()
 
 from metavision_core.event_io import EventsIterator  # noqa: E402
+import metavision_hal  # noqa: E402
 from metavision_sdk_core import ColorPalette, PeriodicFrameGenerationAlgorithm  # noqa: E402
 from metavision_sdk_ui import BaseWindow, EventLoop, MTWindow, UIAction, UIKeyEvent  # noqa: E402
 
@@ -207,6 +208,103 @@ def _resize_letterbox(frame: np.ndarray, target_w: int, target_h: int) -> np.nda
     return canvas
 
 
+def _compute_median_fps(frame_times: deque[int]) -> float:
+    """Berechnet eine ausreißer-robuste Median-FPS aus aufeinanderfolgenden Frame-Zeitstempeln (ns)."""
+    if len(frame_times) < 2:
+        return 0.0
+    diffs = np.diff(np.fromiter(frame_times, dtype=np.int64))
+    valid = diffs[(diffs >= 5_000_000) & (diffs <= 1_000_000_000)]
+    if valid.size == 0:
+        return 0.0
+    return float(1e9 / float(np.median(valid)))
+
+
+def _configure_imx636_hardware_filters(
+    raw_device: Any | None,
+    max_event_rate: int,
+    antiflicker: str,
+    trail_filter_us: int,
+) -> None:
+    """Konfiguriert On-Sensor-Hardware-Filter (ERC, Anti-Flicker, Trail-Filter) gegen USB-2.0-Paketverluste."""
+    if raw_device is None:
+        return
+
+    is_usb2 = False
+    try:
+        hw_id = raw_device.get_i_hw_identification()
+        sys_info = hw_id.get_system_info() if hw_id is not None else {}
+        for k, v in (sys_info or {}).items():
+            if "speed" in str(k).lower():
+                m = re.search(r"(\d+)", str(v))
+                if m and int(m.group(1)) <= 480:
+                    is_usb2 = True
+                    break
+    except Exception:
+        pass
+
+    # 1. Hardware Event Rate Controller (ERC) gegen EVT3-InvalidVectBase auf USB 2.0
+    try:
+        erc = raw_device.get_i_erc_module()
+        if erc is not None:
+            if max_event_rate == -1:
+                if is_usb2:
+                    target_rate = 5_000_000
+                    min_r = int(erc.get_min_supported_cd_event_rate())
+                    max_r = int(erc.get_max_supported_cd_event_rate())
+                    clamped = max(min_r, min(max_r, target_rate))
+                    erc.set_cd_event_rate(clamped)
+                    erc.enable(True)
+                    print(
+                        f"[INFO] USB 2.0 erkannt (480 Mbps) -> Hardware-ERC automatisch aktiviert "
+                        f"(Limit: {clamped / 1e6:.1f} M Events/s) gegen InvalidVectBase-Paketverluste. "
+                        f"Tipp: Für volle Bandbreite an einen USB-3.0-Port anschließen."
+                    )
+            elif max_event_rate > 0:
+                min_r = int(erc.get_min_supported_cd_event_rate())
+                max_r = int(erc.get_max_supported_cd_event_rate())
+                clamped = max(min_r, min(max_r, int(max_event_rate)))
+                erc.set_cd_event_rate(clamped)
+                erc.enable(True)
+                print(f"[INFO] Hardware-ERC aktiviert: Limit = {clamped / 1e6:.2f} M Events/s")
+            else:
+                erc.enable(False)
+                print("[INFO] Hardware-ERC deaktiviert (--max-event-rate 0)")
+    except Exception as exc:
+        print(f"[WARN] Konnte Hardware-ERC nicht konfigurieren: {exc}")
+
+    # 2. Optionaler Hardware-Anti-Flicker-Filter (gegen 50/60 Hz Kunstlicht)
+    if antiflicker in ("100", "120"):
+        try:
+            afk = raw_device.get_i_antiflicker_module()
+            if afk is not None:
+                center = int(antiflicker)
+                min_f = int(afk.get_min_supported_frequency())
+                max_f = int(afk.get_max_supported_frequency())
+                low_f = max(min_f, center - 10)
+                high_f = min(max_f, center + 10)
+                afk.set_frequency_band(low_f, high_f)
+                afk.set_filtering_mode(metavision_hal.I_AntiFlickerModule.AntiFlickerMode.BandStop)
+                afk.enable(True)
+                print(f"[INFO] Hardware-Anti-Flicker aktiviert: BandStop {low_f}-{high_f} Hz")
+        except Exception as exc:
+            print(f"[WARN] Konnte Hardware-Anti-Flicker nicht konfigurieren: {exc}")
+
+    # 3. Optionaler Hardware-Event-Trail-Filter (STC_CUT_TRAIL)
+    if trail_filter_us > 0:
+        try:
+            tf = raw_device.get_i_event_trail_filter_module()
+            if tf is not None:
+                min_th = int(tf.get_min_supported_threshold())
+                max_th = int(tf.get_max_supported_threshold())
+                clamped_th = max(min_th, min(max_th, int(trail_filter_us)))
+                tf.set_type(metavision_hal.I_EventTrailFilterModule.Type.STC_CUT_TRAIL)
+                tf.set_threshold(clamped_th)
+                tf.enable(True)
+                print(f"[INFO] Hardware-Trail-Filter aktiviert: STC_CUT_TRAIL ({clamped_th} us)")
+        except Exception as exc:
+            print(f"[WARN] Konnte Hardware-Trail-Filter nicht konfigurieren: {exc}")
+
+
 class RGBCameraManager:
     """Nicht-blockierender Thread-basierter USB-RGB-Kamera-Reader & Video-Recorder."""
 
@@ -241,11 +339,7 @@ class RGBCameraManager:
                 self._frame_times.append(time.perf_counter_ns())
                 first_frame = fr
 
-        self._initial_measured_fps = 0.0
-        if len(self._frame_times) >= 2:
-            init_span = (self._frame_times[-1] - self._frame_times[0]) / 1e9
-            if init_span > 0.0:
-                self._initial_measured_fps = (len(self._frame_times) - 1) / init_span
+        self._initial_measured_fps = _compute_median_fps(self._frame_times)
 
         if first_frame is not None:
             self.height, self.width = int(first_frame.shape[0]), int(first_frame.shape[1])
@@ -260,6 +354,7 @@ class RGBCameraManager:
         self._stop_event = threading.Event()
 
         # Aufnahme-Zustand
+        self._pending_rec_start: dict[str, Any] | None = None
         self._writer: cv2.VideoWriter | None = None
         self._ts_csv_file: Any = None
         self._ts_csv_writer: Any = None
@@ -277,12 +372,41 @@ class RGBCameraManager:
     @property
     def measured_fps(self) -> float:
         with self._frame_lock:
-            if len(self._frame_times) < 2:
-                return 0.0
-            span_s = (self._frame_times[-1] - self._frame_times[0]) / 1e9
-            if span_s <= 0.0:
-                return 0.0
-            return (len(self._frame_times) - 1) / span_s
+            return _compute_median_fps(self._frame_times)
+
+    def _open_recording_files(self, req: dict[str, Any]) -> None:
+        base_path: Path = req["base_path"]
+        codec: str = req["codec"]
+        container: str = req["container"]
+        writer_fps: float = req["writer_fps"]
+        video_path: Path = req["video_path"]
+        ts_path: Path = req["ts_path"]
+
+        video_path.parent.mkdir(parents=True, exist_ok=True)
+        fourcc = cv2.VideoWriter_fourcc(*codec)
+        writer = cv2.VideoWriter(str(video_path), fourcc, float(writer_fps), (self.width, self.height))
+        if not writer.isOpened():
+            writer.release()
+            video_path = base_path.with_name(f"{base_path.name}_rgb.avi")
+            writer = cv2.VideoWriter(
+                str(video_path),
+                cv2.VideoWriter_fourcc(*"MJPG"),
+                float(writer_fps),
+                (self.width, self.height),
+            )
+            if not writer.isOpened():
+                print(f"[WARN] Konnte VideoWriter für RGB-Aufnahme '{video_path}' nicht öffnen!")
+                return
+
+        csv_file = open(ts_path, "w", newline="", encoding="utf-8")
+        csv_writer = csv.writer(csv_file)
+        csv_writer.writerow(["frame_idx", "t_rel_us", "t_wall_ns", "t_epoch_s"])
+
+        self._writer = writer
+        self._ts_csv_file = csv_file
+        self._ts_csv_writer = csv_writer
+        self._rec_video_path = video_path
+        self._rec_ts_path = ts_path
 
     def _capture_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -300,6 +424,14 @@ class RGBCameraManager:
                 self._frame_seq += 1
 
             with self._rec_lock:
+                if self._pending_rec_start is not None:
+                    req = self._pending_rec_start
+                    self._pending_rec_start = None
+                    try:
+                        self._open_recording_files(req)
+                    except Exception as exc:
+                        print(f"[WARN] Fehler beim Starten der RGB-Aufnahme: {exc}")
+
                 if self._writer is not None:
                     out_fr = frame
                     if frame.shape[1] != self.width or frame.shape[0] != self.height:
@@ -319,11 +451,7 @@ class RGBCameraManager:
         with self._frame_lock:
             frame = self._latest_frame
             seq = self._frame_seq
-            if len(self._frame_times) >= 2:
-                span_s = (self._frame_times[-1] - self._frame_times[0]) / 1e9
-                fps = (len(self._frame_times) - 1) / span_s if span_s > 0.0 else 0.0
-            else:
-                fps = 0.0
+            fps = _compute_median_fps(self._frame_times)
         return frame, fps, seq
 
     def get_recording_frame_count(self) -> int:
@@ -347,30 +475,8 @@ class RGBCameraManager:
 
         video_path = base_path.with_name(f"{base_path.name}_rgb.{container}")
         ts_path = base_path.with_name(f"{base_path.name}_rgb_timestamps.csv")
-        video_path.parent.mkdir(parents=True, exist_ok=True)
-
-        fourcc = cv2.VideoWriter_fourcc(*codec)
-        writer = cv2.VideoWriter(str(video_path), fourcc, float(writer_fps), (self.width, self.height))
-        if not writer.isOpened():
-            writer.release()
-            video_path = base_path.with_name(f"{base_path.name}_rgb.avi")
-            writer = cv2.VideoWriter(
-                str(video_path),
-                cv2.VideoWriter_fourcc(*"MJPG"),
-                float(writer_fps),
-                (self.width, self.height),
-            )
-            if not writer.isOpened():
-                raise OSError(f"Konnte VideoWriter für RGB-Aufnahme '{video_path}' nicht öffnen!")
-
-        csv_file = open(ts_path, "w", newline="", encoding="utf-8")
-        csv_writer = csv.writer(csv_file)
-        csv_writer.writerow(["frame_idx", "t_rel_us", "t_wall_ns", "t_epoch_s"])
 
         with self._rec_lock:
-            self._writer = writer
-            self._ts_csv_file = csv_file
-            self._ts_csv_writer = csv_writer
             self._rec_video_path = video_path
             self._rec_ts_path = ts_path
             self._rec_start_wall_ns = int(rec_start_wall_ns)
@@ -378,13 +484,22 @@ class RGBCameraManager:
             self._rec_last_wall_ns = None
             self._rec_frame_count = 0
             self._rec_writer_fps = float(writer_fps)
+            self._pending_rec_start = {
+                "base_path": base_path,
+                "codec": codec,
+                "container": container,
+                "writer_fps": float(writer_fps),
+                "video_path": video_path,
+                "ts_path": ts_path,
+            }
 
         return video_path, ts_path
 
     def stop_recording(self) -> dict[str, Any] | None:
         with self._rec_lock:
-            if self._writer is None:
+            if self._writer is None and self._pending_rec_start is None:
                 return None
+            self._pending_rec_start = None
             writer = self._writer
             csv_file = self._ts_csv_file
             video_path = self._rec_video_path
@@ -401,7 +516,8 @@ class RGBCameraManager:
             self._rec_video_path = None
             self._rec_ts_path = None
 
-        writer.release()
+        if writer is not None:
+            writer.release()
         if csv_file is not None:
             csv_file.flush()
             csv_file.close()
@@ -444,33 +560,14 @@ class StreamingH5Recorder:
 
     def __init__(self, path: Path, width: int, height: int, compression: str | None = "lzf") -> None:
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         self.width = int(width)
         self.height = int(height)
+        self._compression = compression
         self.total_events = 0
         self.t_first: int | None = None
         self.t_last: int | None = None
-
-        self._file = h5py.File(self.path, "w")
-        kwargs: dict[str, Any] = {}
-        if compression and compression != "none":
-            kwargs["compression"] = compression
-            if compression == "gzip":
-                kwargs["compression_opts"] = 1
-
-        self._ds = self._file.create_dataset(
-            "events",
-            shape=(0, 4),
-            maxshape=(None, 4),
-            chunks=(self.CHUNK_ROWS, 4),
-            dtype=np.int64,
-            **kwargs,
-        )
-        self._ds.attrs["columns"] = "t_us,x,y,p"
-        self._file.attrs["width"] = self.width
-        self._file.attrs["height"] = self.height
-        self._file.attrs["sensor"] = "Prophesee IMX636"
-        self._file.attrs["created_at"] = datetime.now().isoformat(timespec="seconds")
+        self._extra_attrs: dict[str, Any] | None = None
+        self._closed = False
 
         self._queue: queue.Queue[np.ndarray | None] = queue.Queue()
         self._writer_error: BaseException | None = None
@@ -478,6 +575,8 @@ class StreamingH5Recorder:
         self._writer_thread.start()
 
     def _writer_loop(self) -> None:
+        h5_file: h5py.File | None = None
+        ds: Any = None
         buf: list[np.ndarray] = []
         buf_count = 0
         written_rows = 0
@@ -485,7 +584,7 @@ class StreamingH5Recorder:
 
         def _flush_batch(count_limit: int | None = None) -> None:
             nonlocal buf, buf_count, written_rows, writer_t_first
-            if buf_count == 0:
+            if buf_count == 0 or ds is None:
                 return
             merged = buf[0] if len(buf) == 1 else np.concatenate(buf)
             if count_limit is not None and count_limit < merged.size:
@@ -511,11 +610,33 @@ class StreamingH5Recorder:
             )
             m = int(block.shape[0])
             new_total = written_rows + m
-            self._ds.resize((new_total, 4))
-            self._ds[written_rows:new_total] = block
+            ds.resize((new_total, 4))
+            ds[written_rows:new_total] = block
             written_rows = new_total
 
         try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            h5_file = h5py.File(self.path, "w")
+            kwargs: dict[str, Any] = {}
+            if self._compression and self._compression != "none":
+                kwargs["compression"] = self._compression
+                if self._compression == "gzip":
+                    kwargs["compression_opts"] = 1
+
+            ds = h5_file.create_dataset(
+                "events",
+                shape=(0, 4),
+                maxshape=(None, 4),
+                chunks=(self.CHUNK_ROWS, 4),
+                dtype=np.int64,
+                **kwargs,
+            )
+            ds.attrs["columns"] = "t_us,x,y,p"
+            h5_file.attrs["width"] = self.width
+            h5_file.attrs["height"] = self.height
+            h5_file.attrs["sensor"] = "Prophesee IMX636"
+            h5_file.attrs["created_at"] = datetime.now().isoformat(timespec="seconds")
+
             while True:
                 item = self._queue.get()
                 if item is None:
@@ -530,6 +651,23 @@ class StreamingH5Recorder:
                     _flush_batch(aligned)
         except BaseException as exc:  # pragma: no cover - defensive writer error propagation
             self._writer_error = exc
+        finally:
+            if h5_file is not None:
+                try:
+                    h5_file.attrs["num_events"] = int(self.total_events)
+                    dur_us = int(
+                        (self.t_last - self.t_first)
+                        if (self.t_first is not None and self.t_last is not None)
+                        else 0
+                    )
+                    h5_file.attrs["duration_us"] = dur_us
+                    if self._extra_attrs:
+                        for k, v in self._extra_attrs.items():
+                            if isinstance(v, (int, float, str, bool, np.number)):
+                                h5_file.attrs[str(k)] = v
+                    h5_file.flush()
+                finally:
+                    h5_file.close()
 
     def append(self, evs: np.ndarray) -> None:
         n = int(evs.size)
@@ -542,19 +680,11 @@ class StreamingH5Recorder:
         self._queue.put(evs.copy())
 
     def close(self, extra_attrs: dict[str, Any] | None = None) -> Path:
-        if self._file is not None:
+        if not self._closed:
+            self._closed = True
+            self._extra_attrs = extra_attrs
             self._queue.put(None)
             self._writer_thread.join()
-            self._file.attrs["num_events"] = int(self.total_events)
-            dur_us = int((self.t_last - self.t_first) if (self.t_first is not None and self.t_last is not None) else 0)
-            self._file.attrs["duration_us"] = dur_us
-            if extra_attrs:
-                for k, v in extra_attrs.items():
-                    if isinstance(v, (int, float, str, bool, np.number)):
-                        self._file.attrs[str(k)] = v
-            self._file.flush()
-            self._file.close()
-            self._file = None  # type: ignore[assignment]
             if self._writer_error is not None:
                 raise self._writer_error
         return self.path
@@ -844,6 +974,24 @@ def parse_args() -> argparse.Namespace:
         default="dual",
         help="Start-Ansichtsmodus bei angeschlossener RGB-Kamera (Standard: dual; umschaltbar mit 'E' oder 'V')",
     )
+    parser.add_argument(
+        "--max-event-rate",
+        type=int,
+        default=-1,
+        help="Hardware-ERC-Limit in Events/s (-1 = automatisch 5.000.000 bei USB 2.0 gegen InvalidVectBase, 0 = aus)",
+    )
+    parser.add_argument(
+        "--antiflicker",
+        choices=("off", "100", "120"),
+        default="off",
+        help="Hardware-Anti-Flicker-Filter gegen 50/60-Hz-Raumlichtflackern ('100' für Europa, '120' für USA)",
+    )
+    parser.add_argument(
+        "--trail-filter-us",
+        type=int,
+        default=0,
+        help="Optionaler Hardware-Trail-Filter (STC_CUT_TRAIL) in Mikrosekunden (z.B. 10000 gegen Hintergrundrauschen)",
+    )
     return parser.parse_args()
 
 
@@ -896,6 +1044,12 @@ def main() -> None:
         height, width = mv_iterator.get_size()
         raw_device = getattr(mv_iterator.reader, "device", None) if not args.input else None
         print(f"Event-Kamera / Stream bereit! Auflösung: {width}x{height}")
+        _configure_imx636_hardware_filters(
+            raw_device=raw_device,
+            max_event_rate=args.max_event_rate,
+            antiflicker=args.antiflicker,
+            trail_filter_us=args.trail_filter_us,
+        )
 
         # 3. Frame-Generator konfigurieren
         frame_gen = PeriodicFrameGenerationAlgorithm(
