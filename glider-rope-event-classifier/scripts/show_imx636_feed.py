@@ -554,16 +554,32 @@ class RGBCameraManager:
 
 
 class StreamingH5Recorder:
-    """Asynchroner, Chunk-optimierter HDF5-Event-Recorder (Dataset 'events' Nx4 [t_us, x, y, p])."""
+    """Asynchroner, speicheroptimierter HDF5-Event-Recorder ('compact' spaltenweise oder 'v2e' Nx4 int64)."""
 
     CHUNK_ROWS = 65536
 
-    def __init__(self, path: Path, width: int, height: int, compression: str | None = "lzf") -> None:
+    def __init__(
+        self,
+        path: Path,
+        width: int,
+        height: int,
+        compression: str | None = "gzip",
+        layout: str = "compact",
+        pixel_refractory_us: int = 0,
+        spatial_bin: int = 1,
+    ) -> None:
         self.path = Path(path)
         self.width = int(width)
         self.height = int(height)
+        self.spatial_bin = max(1, int(spatial_bin))
+        self.out_width = max(1, self.width // self.spatial_bin)
+        self.out_height = max(1, self.height // self.spatial_bin)
         self._compression = compression
+        self._layout = layout if layout in ("compact", "v2e") else "compact"
+        self._pixel_refractory_us = max(0, int(pixel_refractory_us))
+
         self.total_events = 0
+        self.written_events = 0
         self.t_first: int | None = None
         self.t_last: int | None = None
         self._extra_attrs: dict[str, Any] | None = None
@@ -576,15 +592,21 @@ class StreamingH5Recorder:
 
     def _writer_loop(self) -> None:
         h5_file: h5py.File | None = None
-        ds: Any = None
+        ds_v2e: Any = None
+        ds_t: Any = None
+        ds_x: Any = None
+        ds_y: Any = None
+        ds_p: Any = None
         buf: list[np.ndarray] = []
         buf_count = 0
         written_rows = 0
         writer_t_first: int | None = None
+        last_pixel_t: np.ndarray | None = None
+        u32_max = int(np.iinfo(np.uint32).max)
 
         def _flush_batch(count_limit: int | None = None) -> None:
-            nonlocal buf, buf_count, written_rows, writer_t_first
-            if buf_count == 0 or ds is None:
+            nonlocal buf, buf_count, written_rows, writer_t_first, last_pixel_t
+            if buf_count == 0 or h5_file is None:
                 return
             merged = buf[0] if len(buf) == 1 else np.concatenate(buf)
             if count_limit is not None and count_limit < merged.size:
@@ -597,43 +619,125 @@ class StreamingH5Recorder:
                 buf = []
                 buf_count = 0
 
-            t = to_write["t"].astype(np.int64)
+            t_raw = to_write["t"].astype(np.int64)
             if writer_t_first is None:
-                writer_t_first = int(t[0])
-            block = np.column_stack(
-                [
-                    t - writer_t_first,
-                    to_write["x"].astype(np.int64),
-                    to_write["y"].astype(np.int64),
-                    (to_write["p"] > 0).astype(np.int64),
-                ]
-            )
-            m = int(block.shape[0])
+                writer_t_first = int(t_raw[0])
+            t_rel = np.maximum(0, t_raw - writer_t_first)
+            x_arr = to_write["x"].astype(np.uint16)
+            y_arr = to_write["y"].astype(np.uint16)
+            p_arr = (to_write["p"] > 0).astype(np.uint8)
+
+            if self.spatial_bin > 1:
+                x_arr = np.minimum(x_arr // self.spatial_bin, self.out_width - 1).astype(np.uint16)
+                y_arr = np.minimum(y_arr // self.spatial_bin, self.out_height - 1).astype(np.uint16)
+            else:
+                x_arr = np.minimum(x_arr, self.out_width - 1).astype(np.uint16)
+                y_arr = np.minimum(y_arr, self.out_height - 1).astype(np.uint16)
+
+            if self._pixel_refractory_us > 0 and t_rel.size > 0:
+                if last_pixel_t is None:
+                    last_pixel_t = np.full((self.out_height, self.out_width), -10_000_000, dtype=np.int64)
+                kept_t: list[np.ndarray] = []
+                kept_x: list[np.ndarray] = []
+                kept_y: list[np.ndarray] = []
+                kept_p: list[np.ndarray] = []
+                ref_us = self._pixel_refractory_us
+                w_out = self.out_width
+                n_total = int(t_rel.size)
+                for s_idx in range(0, n_total, 20000):
+                    e_idx = min(n_total, s_idx + 20000)
+                    ti = t_rel[s_idx:e_idx]
+                    xi = x_arr[s_idx:e_idx]
+                    yi = y_arr[s_idx:e_idx]
+                    pi = p_arr[s_idx:e_idx]
+                    mask = (ti - last_pixel_t[yi, xi]) >= ref_us
+                    if not np.any(mask):
+                        continue
+                    tk = ti[mask]
+                    xk = xi[mask]
+                    yk = yi[mask]
+                    pk = pi[mask]
+                    lin = yk.astype(np.int32) * w_out + xk.astype(np.int32)
+                    _, first_idx = np.unique(lin, return_index=True)
+                    first_idx.sort()
+                    xf = xk[first_idx]
+                    yf = yk[first_idx]
+                    tf = tk[first_idx]
+                    pf = pk[first_idx]
+                    last_pixel_t[yf, xf] = tf
+                    kept_t.append(tf)
+                    kept_x.append(xf)
+                    kept_y.append(yf)
+                    kept_p.append(pf)
+
+                if not kept_t:
+                    return
+                t_rel = kept_t[0] if len(kept_t) == 1 else np.concatenate(kept_t)
+                x_arr = kept_x[0] if len(kept_x) == 1 else np.concatenate(kept_x)
+                y_arr = kept_y[0] if len(kept_y) == 1 else np.concatenate(kept_y)
+                p_arr = kept_p[0] if len(kept_p) == 1 else np.concatenate(kept_p)
+
+            m = int(t_rel.size)
+            if m == 0:
+                return
             new_total = written_rows + m
-            ds.resize((new_total, 4))
-            ds[written_rows:new_total] = block
+
+            if self._layout == "compact":
+                t_u32 = np.clip(t_rel, 0, u32_max).astype(np.uint32)
+                for ds_col, col_data in ((ds_t, t_u32), (ds_x, x_arr), (ds_y, y_arr), (ds_p, p_arr)):
+                    ds_col.resize((new_total,))
+                    ds_col[written_rows:new_total] = col_data
+            else:
+                block = np.column_stack(
+                    [
+                        t_rel,
+                        x_arr.astype(np.int64),
+                        y_arr.astype(np.int64),
+                        p_arr.astype(np.int64),
+                    ]
+                )
+                ds_v2e.resize((new_total, 4))
+                ds_v2e[written_rows:new_total] = block
+
             written_rows = new_total
+            self.written_events = written_rows
 
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             h5_file = h5py.File(self.path, "w")
             kwargs: dict[str, Any] = {}
+            kwargs_1b: dict[str, Any] = {}
             if self._compression and self._compression != "none":
                 kwargs["compression"] = self._compression
+                kwargs["shuffle"] = True
+                kwargs_1b["compression"] = self._compression
                 if self._compression == "gzip":
                     kwargs["compression_opts"] = 1
+                    kwargs_1b["compression_opts"] = 1
 
-            ds = h5_file.create_dataset(
-                "events",
-                shape=(0, 4),
-                maxshape=(None, 4),
-                chunks=(self.CHUNK_ROWS, 4),
-                dtype=np.int64,
-                **kwargs,
-            )
-            ds.attrs["columns"] = "t_us,x,y,p"
-            h5_file.attrs["width"] = self.width
-            h5_file.attrs["height"] = self.height
+            if self._layout == "compact":
+                g = h5_file.create_group("events")
+                ds_t = g.create_dataset("t", shape=(0,), maxshape=(None,), chunks=(self.CHUNK_ROWS,), dtype=np.uint32, **kwargs)
+                ds_x = g.create_dataset("x", shape=(0,), maxshape=(None,), chunks=(self.CHUNK_ROWS,), dtype=np.uint16, **kwargs)
+                ds_y = g.create_dataset("y", shape=(0,), maxshape=(None,), chunks=(self.CHUNK_ROWS,), dtype=np.uint16, **kwargs)
+                ds_p = g.create_dataset("p", shape=(0,), maxshape=(None,), chunks=(self.CHUNK_ROWS,), dtype=np.uint8, **kwargs_1b)
+                h5_file.attrs["h5_layout"] = "compact"
+            else:
+                ds_v2e = h5_file.create_dataset(
+                    "events",
+                    shape=(0, 4),
+                    maxshape=(None, 4),
+                    chunks=(self.CHUNK_ROWS, 4),
+                    dtype=np.int64,
+                    **kwargs,
+                )
+                ds_v2e.attrs["columns"] = "t_us,x,y,p"
+                h5_file.attrs["h5_layout"] = "v2e"
+
+            h5_file.attrs["width"] = self.out_width
+            h5_file.attrs["height"] = self.out_height
+            h5_file.attrs["spatial_bin"] = self.spatial_bin
+            h5_file.attrs["pixel_refractory_us"] = self._pixel_refractory_us
             h5_file.attrs["sensor"] = "Prophesee IMX636"
             h5_file.attrs["created_at"] = datetime.now().isoformat(timespec="seconds")
 
@@ -654,7 +758,8 @@ class StreamingH5Recorder:
         finally:
             if h5_file is not None:
                 try:
-                    h5_file.attrs["num_events"] = int(self.total_events)
+                    h5_file.attrs["num_events"] = int(written_rows)
+                    h5_file.attrs["raw_events_received"] = int(self.total_events)
                     dur_us = int(
                         (self.t_last - self.t_first)
                         if (self.t_first is not None and self.t_last is not None)
@@ -701,7 +806,10 @@ class MultiFormatRecorder:
         height: int,
         raw_device: Any | None = None,
         rec_start_wall_ns: int | None = None,
-        h5_compression: str = "lzf",
+        h5_compression: str = "gzip",
+        h5_layout: str = "compact",
+        pixel_refractory_us: int = 0,
+        spatial_bin: int = 1,
     ) -> None:
         self.base_path = (
             base_path.with_suffix("")
@@ -729,6 +837,9 @@ class MultiFormatRecorder:
                 width=width,
                 height=height,
                 compression=comp,
+                layout=h5_layout,
+                pixel_refractory_us=pixel_refractory_us,
+                spatial_bin=spatial_bin,
             )
 
         self._need_memory_buffer = any(fmt in self.formats for fmt in ("dat", "npz", "csv"))
@@ -758,6 +869,12 @@ class MultiFormatRecorder:
         if self.first_event_wall_ns is None:
             return 0
         return max(0, int((self.first_event_wall_ns - self.rec_start_wall_ns) // 1000))
+
+    @property
+    def saved_event_count(self) -> int:
+        if self.h5_recorder is not None:
+            return self.h5_recorder.written_events
+        return self.total_events
 
     def record_chunk(self, evs: np.ndarray) -> None:
         if evs.size == 0:
@@ -964,9 +1081,33 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--h5-compression",
-        choices=("lzf", "gzip", "none"),
-        default="lzf",
-        help="HDF5-Kompression: 'lzf' (Standard, extrem schnell & verzögerungsfrei), 'gzip' (kleiner), 'none' (unkomprimiert)",
+        choices=("gzip", "lzf", "none"),
+        default="gzip",
+        help="HDF5-Kompression: 'gzip' (Standard, ~3.3x kleiner mit Compact-Layout), 'lzf' (schneller), 'none'",
+    )
+    parser.add_argument(
+        "--h5-layout",
+        choices=("compact", "v2e"),
+        default="compact",
+        help="HDF5-Speicherformat: 'compact' (Standard: uint32/uint16/uint8 + shuffle, ~3.3x kleiner), 'v2e' (klassisches Nx4 int64)",
+    )
+    parser.add_argument(
+        "--pixel-refractory-us",
+        type=int,
+        default=0,
+        help="Software-Refraktärfilter pro Pixel beim Speichern in µs (z.B. 2000 = 2 ms halbiert redundante Pixel-Events)",
+    )
+    parser.add_argument(
+        "--spatial-bin",
+        type=int,
+        choices=(1, 2, 4),
+        default=1,
+        help="Räumliches Downscaling beim Speichern (1=1280x720, 2=640x360, 4=320x180)",
+    )
+    parser.add_argument(
+        "--low-storage",
+        action="store_true",
+        help="Speicherspar-Preset (Compact-HDF5 + gzip + 2ms Pixel-Refraktärfilter + 2M ERC + Anti-Flicker 100 Hz + Trail-Filter)",
     )
     parser.add_argument(
         "--start-view",
@@ -997,6 +1138,17 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+
+    if args.low_storage:
+        args.h5_layout = "compact"
+        if args.pixel_refractory_us == 0:
+            args.pixel_refractory_us = 2000
+        if args.max_event_rate == -1:
+            args.max_event_rate = 2_000_000
+        if args.antiflicker == "off":
+            args.antiflicker = "100"
+        if args.trail_filter_us == 0:
+            args.trail_filter_us = 10000
 
     if args.list_rgb_cameras:
         devices = _list_dshow_video_devices()
@@ -1086,6 +1238,9 @@ def main() -> None:
                 raw_device=raw_device,
                 rec_start_wall_ns=rec_start_wall_ns,
                 h5_compression=args.h5_compression,
+                h5_layout=args.h5_layout,
+                pixel_refractory_us=args.pixel_refractory_us,
+                spatial_bin=args.spatial_bin,
             )
             rgb_info = ""
             if rgb_manager is not None:
@@ -1130,6 +1285,11 @@ def main() -> None:
 
             print(f"\n[REC STOP] Speichere {rec.total_events:,} Events ({rec.duration_sec:.2f} s)...")
             saved_event_files = rec.finalize(h5_extra_attrs=h5_extra_attrs)
+            stored_events = rec.saved_event_count
+            out_w = rec.h5_recorder.out_width if rec.h5_recorder is not None else width
+            out_h = rec.h5_recorder.out_height if rec.h5_recorder is not None else height
+            if stored_events != rec.total_events:
+                print(f"  -> Gefiltert gespeichert: {stored_events:,} von {rec.total_events:,} Events ({out_w}x{out_h})")
 
             saved_all = list(saved_event_files)
             if rgb_meta is not None:
@@ -1142,9 +1302,10 @@ def main() -> None:
                     "rec_start_wall_ns": rec_start_wall_ns,
                     "event": {
                         "sensor": "Prophesee IMX636",
-                        "width": width,
-                        "height": height,
-                        "num_events": rec.total_events,
+                        "width": out_w,
+                        "height": out_h,
+                        "num_events": stored_events,
+                        "raw_events_received": rec.total_events,
                         "duration_us": int(round(rec.duration_sec * 1_000_000)),
                         "first_event_offset_us": rec.event_start_offset_us,
                         "files": [Path(p).name for p in saved_event_files],
@@ -1439,7 +1600,14 @@ def main() -> None:
                 print("  [E]                  : Nur Event-Kamera / Dual-Ansicht umschalten")
                 print("  [V]                  : Ansicht wechseln (DUAL -> EVENT -> RGB)")
             print("  [Q] oder [ESC]       : Programm beenden")
-            print(f"  Event-Formate        : {', '.join('.' + f for f in active_formats)} (H5-Kompression: {args.h5_compression})")
+            storage_tags = [f"Layout: {args.h5_layout}", f"Kompression: {args.h5_compression}"]
+            if args.pixel_refractory_us > 0:
+                storage_tags.append(f"Refraktär: {args.pixel_refractory_us} us")
+            if args.spatial_bin > 1:
+                storage_tags.append(f"Binning: {args.spatial_bin}x")
+            if args.low_storage:
+                storage_tags.insert(0, "LOW-STORAGE")
+            print(f"  Event-Formate        : {', '.join('.' + f for f in active_formats)} ({', '.join(storage_tags)})")
             if rgb_manager is not None:
                 print(
                     f"  RGB-Kamera           : [{rgb_manager.camera_index}] {rgb_manager.camera_name} "

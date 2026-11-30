@@ -141,7 +141,7 @@ Die Pfade zur lokalen OpenEB-Kompilierung werden vom Skript automatisch gesetzt.
   - `Q` oder `ESC`: Beenden (laufende Aufnahme wird sauber gespeichert)
 
 > [!TIP]
-> `.h5`-Aufnahmen werden asynchron auf einem Hintergrund-Writer-Thread mit Chunk-aligned `lzf`-Kompression (`--h5-compression lzf`, alternativ `gzip` oder `none`) geschrieben, sodass der Live-Event-Stream verzögerungsfrei bleibt.
+> `.h5`-Aufnahmen werden asynchron auf einem Hintergrund-Writer-Thread standardmäßig im kompakten spaltenweisen **`compact` + `gzip`-HDF5-Format (`~3,7 Bytes/Event`, ~3,3× kleiner als zuvor)** geschrieben und bleiben zu 100 % kompatibel mit `load_events_h5`. Mit `--low-storage` (kombiniert `compact` + `gzip` + `2 ms` Pixel-Refraktärfilter + Hardware-ERC + Anti-Flicker + Trail-Filter) oder `--formats raw` (`~2 Bytes/Event`) sinkt der Speicherbedarf um **6×–18×**.
 
 ```powershell
 # 1. Angeschlossene RGB-Kameras prüfen
