@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import shutil
 import subprocess
@@ -74,8 +75,19 @@ def load_sim_config(config_path: str | Path) -> dict[str, Any]:
         )
 
 
+def _purge_render_result_images() -> None:
+    """Drop cached Render Result / Viewer Node pixel buffers so GPU/host RAM does not grow."""
+    import bpy
+
+    for img in list(bpy.data.images):
+        try:
+            bpy.data.images.remove(img)
+        except Exception:
+            pass
+
+
 def clear_blender_scene() -> None:
-    """Cleanly remove all objects, meshes, materials, cameras, lights, and worlds between clips."""
+    """Cleanly remove all objects, meshes, materials, images, orphans, and run GC between clips."""
     import bpy
 
     for obj in list(bpy.data.objects):
@@ -83,13 +95,28 @@ def clear_blender_scene() -> None:
     for block_collection in (
         bpy.data.meshes,
         bpy.data.materials,
+        bpy.data.node_groups,
+        bpy.data.textures,
         bpy.data.cameras,
         bpy.data.lights,
         bpy.data.worlds,
         bpy.data.curves,
     ):
         for block in list(block_collection):
-            block_collection.remove(block)
+            try:
+                block_collection.remove(block)
+            except Exception:
+                pass
+    _purge_render_result_images()
+    if hasattr(bpy.data, "orphans_purge"):
+        try:
+            bpy.data.orphans_purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)
+        except TypeError:
+            try:
+                bpy.data.orphans_purge()
+            except Exception:
+                pass
+    gc.collect()
 
 
 def configure_event_camera_render_settings(
@@ -103,7 +130,7 @@ def configure_event_camera_render_settings(
     Enforce mandatory Event-Camera HDR rendering rules (Phase 3):
       1. Linear HDR OpenEXR 16-bit half-float with `view_transform = 'Raw'` (no AgX/Filmic clipping)
       2. Strictly zero motion blur (`use_motion_blur = False`)
-      3. Deterministic flicker-free EEVEE Next (Blender 4.2+) / EEVEE (Blender 4.0/4.1)
+      3. Deterministic flicker-free EEVEE Next (Blender 4.2+/5.x) / EEVEE (Blender 4.0/4.1)
     """
     import bpy
 
@@ -130,6 +157,12 @@ def configure_event_camera_render_settings(
     scene.render.resolution_percentage = 100
     scene.render.pixel_aspect_x = 1.0
     scene.render.pixel_aspect_y = 1.0
+
+    # Prevent UI/GPU readback race & release GPU resources cleanly after each frame/clip
+    if hasattr(scene.render, "use_lock_interface"):
+        scene.render.use_lock_interface = True
+    if hasattr(scene.render, "use_persistent_data"):
+        scene.render.use_persistent_data = False
 
     # Mandatory Rule 2: Disable motion blur
     scene.render.use_motion_blur = False
@@ -360,8 +393,12 @@ def render_single_clip(
             visible_times_us.append(t_us)
 
         exr_path = exr_dir / f"frame_{frame_idx:05d}.exr"
-        scene.render.filepath = str(exr_path)
-        bpy.ops.render.render(write_still=True)
+        if not (exr_path.exists() and exr_path.stat().st_size > 2048):
+            scene.render.filepath = str(exr_path)
+            bpy.ops.render.render(write_still=True)
+            if (frame_idx + 1) % 20 == 0:
+                _purge_render_result_images()
+                gc.collect()
 
         frame_annotations.append(
             {
@@ -413,6 +450,7 @@ def render_single_clip(
     with open(gt_json_path, "w", encoding="utf-8") as f:
         json.dump(gt_payload, f, indent=2)
 
+    clear_blender_scene()
     return gt_payload
 
 
