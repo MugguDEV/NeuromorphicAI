@@ -34,6 +34,11 @@ Das Skript [`scripts/setup_openeb_windows.ps1`](scripts/setup_openeb_windows.ps1
 # 3. Direkt beim Start 10 Sekunden lang aufnehmen und danach beenden
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py `
   --record glider-rope-event-classifier/data/recordings/clip_01.h5 --duration 10 --exit-after-record
+
+# 4. Aufgenommene Datei interaktiv abspielen (ohne -i wird automatisch die neueste Aufnahme aus data/recordings/ geöffnet)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/play_recording.py
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/play_recording.py `
+  -i glider-rope-event-classifier/data/recordings/clip_01.h5 --speed 0.5 --palette coolwarm
 ```
 
 Alle weiteren Skripte sind detailliert im **[Handbuch aller Skripte (`SCRIPTS_GUIDE.md`)](glider-rope-event-classifier/docs/SCRIPTS_GUIDE.md)** dokumentiert.
