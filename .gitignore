@@ -9,9 +9,10 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# C / CMake build artifacts
+# C / CMake build artifacts & local environment launcher
 build/
 openeb/build/
+openeb_shell.cmd
 *.so
 .cython_cache/
 output/

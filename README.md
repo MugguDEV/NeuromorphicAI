@@ -10,11 +10,12 @@ Projekt-Repository für das Fach **Neuromorphe AI**.
 - [docs/conversations/2026-11-23_openeb-windows-setup-summary.md](docs/conversations/2026-11-23_openeb-windows-setup-summary.md) – Zusammenfassung der Setup-Konversation
 - [docs/conversations/2026-11-23_openeb-windows-setup-transcript.jsonl](docs/conversations/2026-11-23_openeb-windows-setup-transcript.jsonl) – Bereinigtes Konversationstranskript
 
-## Klonen
+## Klonen & OpenEB Schnellstart (Windows 10/11)
 
-```bash
+```powershell
 git clone --recurse-submodules https://github.com/MugguDEV/NeuromorphicAI.git
+cd NeuromorphicAI
+.\scripts\setup_openeb_windows.bat
 ```
 
-> [!NOTE]
-> Unter Windows empfiehlt sich ein Pfad ohne Umlaute (siehe [Windows Setup Guide](docs/openeb_windows_setup.md)).
+Das Skript [`scripts/setup_openeb_windows.ps1`](scripts/setup_openeb_windows.ps1) (bzw. per Doppelklick `scripts\setup_openeb_windows.bat`) läuft auf jedem Windows-10/11-PC vollautomatisch durch: initialisiert fehlende Submodule, umgeht Umlaute/Leerzeichen im Pfad automatisch per NTFS-Junction, lädt bei Bedarf Python 3.10.11, CMake, FFmpeg, Visual Studio Build Tools & `vcpkg` nach, kompiliert OpenEB 5.2.0 (`Release`) und legt im Repo-Root einen fertigen Starter **`openeb_shell.cmd`** an. Details siehe [Windows Setup Guide](docs/openeb_windows_setup.md).
