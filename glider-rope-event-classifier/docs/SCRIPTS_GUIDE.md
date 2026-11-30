@@ -48,30 +48,38 @@ Für das Projekt stehen zwei Umgebungen zur Verfügung:
 
 ## 2. Hilfs- & Kamera-Skripte (`scripts/` & `viewer.py`)
 
-### 2.1 `scripts/show_imx636_feed.py` (bzw. `viewer.py`) – Dual-Kamera Live-Feed & Synchronisierter Recorder
+### 2.1 `scripts/show_imx636_feed.py` (bzw. `viewer.py`) – Dual-Kamera Live-Feed & Synchronisierter Recorder (`metavision_viewer` + RGB)
 
-Öffnet den Live-Stream einer angeschlossenen **Prophesee Event-Kamera (z. B. EVK3 / EVK4 mit Sony IMX636, 1280×720)** sowie **parallel dazu einer angeschlossenen USB-RGB-Kamera** (z. B. `UGREEN Camera`) nebeneinander in einer Side-by-Side-Ansicht (oder spielt eine bestehende `.raw`- / `.dat`-Aufnahme ab).
+Startet standardmäßig das **native C++-Programm `metavision_viewer.exe`** (`--backend metavision-viewer`) für die angeschlossene **Prophesee Event-Kamera (z. B. EVK3 / EVK4 mit Sony IMX636, 1280×720)** sowie **parallel dazu eine angeschlossene USB-RGB-Kamera** (z. B. `UGREEN Camera`).
 
-Während der Anzeige können **beide Kameras zeitsynchronisiert** aufgenommen werden:
-- **Event-Kamera:** `.h5` (Standard, inkl. HDF5-Sync-Attributen) sowie optional simultan `.dat`, `.raw`, `.npz` und `.csv`.
+Das Event-Kamera-Fenster (`CD Events`) läuft dadurch absolut flüssig auf C++-Niveau und nimmt verlustfrei ins extrem kompakte native **`.raw`-Format (~2 Bytes/Event)** auf. Sobald du im `CD Events`-Fenster die **`LEERTASTE`** drückst, startet bzw. stoppt das Skript automatisch **zeitsynchronisiert auch die parallele USB-RGB-Kamera**:
+- **Event-Kamera:** `<name>.raw` (Standard im `metavision-viewer`-Backend) sowie optional per **`--also-h5`** automatischer Export ins kompakte `.h5`-Format nach Aufnahmestopp (ohne den Live-Stream zu bremsen). Im alternativen `--backend python` werden `.h5` sowie optional simultan `.dat`, `.raw`, `.npz` und `.csv` direkt geschrieben.
 - **RGB-Kamera:** `<name>_rgb.mp4` (bzw. `.avi` als Fallback) mit automatisch gemessener Real-FPS + `<name>_rgb_timestamps.csv` (exakte `t_rel_us`, `t_wall_ns`, `t_epoch_s` pro Frame).
-- **Sync-Metadaten:** `<name>_sync.json` (verknüpft Event-Dateien, RGB-Video, Frame-Timestamps und Start-Offsets).
+- **Sync-Metadaten:** `<name>_sync.json` (verknüpft `.raw`/`.h5`, RGB-Video, Frame-Timestamps und Start-Offsets).
 
 - **Automatische RGB-Kamera-Auswahl (`--rgb-camera auto`):** Erkennt angeschlossene DirectShow-/USB-Kameras automatisch und bevorzugt eine externe USB-Kamera (z. B. `UGREEN Camera`) gegenüber einer eingebauten Laptop-Webcam (`720p HD Camera`).
-- **Automatische OpenEB-Pfadkonfiguration:** Das Skript bindet beim Start automatisch die kompilierte OpenEB-Umgebung (`OPENEB_ROOT` bzw. `D:\Ohm\Fächer\NeuromorpheAI\Projekt\openeb\build\...` und `C:\vcpkg\installed\x64-windows\bin`) in `sys.path`, `PATH`, `MV_HAL_PLUGIN_PATH` und `HDF5_PLUGIN_PATH` ein.
+- **Automatische OpenEB-Pfadkonfiguration & Umlaut-Workaround:** Bindet automatisch OpenEB 5.2.0 ein und umgeht das Windows-Umlaut-Problem (z. B. `Fächer`) beim `metavision_viewer.exe`-Aufruf über relatives Staging.
 - **Shortcut:** `viewer.py` im Projekt-Hauptverzeichnis ruft direkt `scripts/show_imx636_feed.py` auf.
 
-#### Tastatursteuerung im Live-Fenster
-| Taste | Aktion |
+#### Tastatursteuerung
+| Taste / Fenster | Aktion |
 | :--- | :--- |
-| `E` | Schaltet direkt zwischen **Vollbild nur Event-Kamera** (`EVENT`) und **Dual-Ansicht** (`DUAL`) um. **Beide Kameras nehmen im Hintergrund weiterhin parallel auf.** |
-| `V` | Wechselt die Live-Ansicht zyklisch: `DUAL` (nebeneinander) → `EVENT` (Vollbild) → `RGB` (Vollbild). |
-| `R` oder `LEERTASTE` | Startet bzw. stoppt die **parallele Aufnahme beider Kameras** interaktiv (beliebig viele Clips nacheinander möglich). Während der Aufnahme erscheint oben im Banner ein roter `REC`-Indikator mit Laufzeit, Event-Zähler und RGB-Frame-Zähler. |
-| `Q` oder `ESC` | Schließt das Fenster und beendet das Programm (eine laufende Aufnahme wird sauber gespeichert). |
+| `LEERTASTE` (im `CD Events`-Fenster) | Startet bzw. stoppt **beide Kameras gleichzeitig** (`.raw` + `_rgb.mp4`). |
+| `Maus ziehen` (im `CD Events`-Fenster) | Zieht direkt eine Hardware-**ROI** (Region of Interest) auf dem Sensor auf. |
+| `e` / `+` / `-` (im `CD Events`-Fenster) | Hardware-ERC ein/aus bzw. Event-Rate-Limit erhöhen/verringern. |
+| `H` oder `E` (im `RGB Preview`-Fenster) | Blendet das separate RGB-Vorschaufenster aus (die parallele RGB-Aufnahme läuft im Hintergrund weiter!). |
+| `Q` oder `ESC` (im `CD Events`-Fenster) | Beendet den Recorder (eine laufende Aufnahme wird sauber abgeschlossen). |
+| `E` / `V` / `R` (nur im `--backend python`) | Ansicht umschalten (`DUAL` / `EVENT` / `RGB`) bzw. Python-Aufnahme starten/stoppen. |
 
 #### Kommandozeilen-Optionen
 | Parameter | Standard | Beschreibung |
 | :--- | :--- | :--- |
+| `--backend` | `metavision-viewer` | `metavision-viewer` (Standard: natives C++ `metavision_viewer.exe` für flüssige `.raw`-Aufnahme + parallele RGB-Aufnahme) oder `python` (Python `MTWindow` Live-Side-by-Side). |
+| `--also-h5` | `False` | Exportiert nach dem Stoppen einer `metavision_viewer`-Aufnahme die `.raw`-Datei zusätzlich automatisch in kompaktes `.h5` (für die SNN-Pipeline). |
+| `--no-rgb-preview` | `False` | Blendet im `metavision-viewer`-Modus das separate RGB-Vorschaufenster aus (RGB-Kamera nimmt trotzdem parallel auf). |
+| `--roi` | `None` | Hardware-ROI für `metavision_viewer` (`-r X Y W H`). |
+| `--subsampling` | `None` | Hardware-Subsampling für `metavision_viewer` (`-d ROW COL`). |
+| `--serial` / `--biases` / `--camera-config` | `None` | Kamera-Seriennummer (`-s`), Bias-Datei (`-b`) bzw. JSON-Config (`-j`) für `metavision_viewer`. |
 | `-i`, `--input` | `""` (Live-Kamera) | Leer (`""`) für angeschlossene Live-Kameras oder Pfad zu einer `.raw`/`.dat`-Datei. |
 | `-o`, `--record` | `None` | Startet die Aufnahme sofort beim Programmstart in diesen Basis-Dateipfad (z. B. `data/recordings/clip01.h5` → erzeugt zusätzlich `clip01_rgb.mp4`, `clip01_rgb_timestamps.csv` und `clip01_sync.json`). |
 | `--out-dir` | `data/recordings` | Zielordner für interaktive Aufnahmen per Taste `R` (`imx636_YYYYMMDD_HHMMSS_01.*`). |
@@ -104,8 +112,15 @@ Während der Anzeige können **beide Kameras zeitsynchronisiert** aufgenommen we
 # 1. Verfügbare RGB-Kameras mit Index auflisten
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --list-rgb-cameras
 
-# 2. Dual-Live-Viewer (Event + externe USB-RGB-Kamera nebeneinander, Taste 'R' startet/stoppt Aufnahme)
+# 2. Dual-Aufnahme mit nativem metavision_viewer + USB-RGB-Kamera (LEERTASTE im 'CD Events'-Fenster startet/stoppt beide!)
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py
+
+# 2b. Zusätzlich nach Aufnahmestopp automatisch als kompaktes .h5 exportieren (und ohne RGB-Vorschaufenster)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --also-h5 --no-rgb-preview
+
+# 2c. Mit Hardware-ROI oder klassischem Python-MTWindow-Backend
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --roi 320 180 640 360
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --backend python
 
 # 3. Gezielt RGB-Kamera wählen & Event-Stream zusätzlich als .dat und Hardware-.raw speichern
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --rgb-camera UGREEN --formats h5 dat raw

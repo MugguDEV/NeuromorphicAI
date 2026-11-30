@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Any
 
@@ -368,15 +369,28 @@ def load_prophesee_raw(
             "(e.g. `metavision_file_to_hdf5` or `metavision_file_to_csv`)."
         ) from exc
 
-    iterator = EventsIterator(input_path=str(path), delta_t=100_000)
-    h_dev, w_dev = iterator.get_size()
-    xs, ys, ts, ps = [], [], [], []
-    for chunk in iterator:
-        if chunk.size:
-            xs.append(chunk["x"])
-            ys.append(chunk["y"])
-            ts.append(chunk["t"])
-            ps.append(chunk["p"])
+    resolved = Path(path).resolve()
+    use_rel = (not str(resolved).isascii()) and resolved.exists()
+    prev_cwd = Path.cwd() if use_rel else None
+    try:
+        if use_rel:
+            os.chdir(resolved.parent)
+            iter_path = resolved.name
+        else:
+            iter_path = str(path)
+
+        iterator = EventsIterator(input_path=iter_path, delta_t=100_000)
+        h_dev, w_dev = iterator.get_size()
+        xs, ys, ts, ps = [], [], [], []
+        for chunk in iterator:
+            if chunk.size:
+                xs.append(chunk["x"])
+                ys.append(chunk["y"])
+                ts.append(chunk["t"])
+                ps.append(chunk["p"])
+    finally:
+        if prev_cwd is not None:
+            os.chdir(prev_cwd)
     if not xs:
         return EventArray(
             np.empty(0, np.uint16),

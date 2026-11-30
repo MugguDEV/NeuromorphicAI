@@ -28,13 +28,13 @@ Das Skript [`scripts/setup_openeb_windows.ps1`](scripts/setup_openeb_windows.ps1
 # 0. Angeschlossene RGB-Kameras prüfen
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py --list-rgb-cameras
 
-# 1. Dual-Live-Feed anzeigen (Event + externe USB-RGB-Kamera nebeneinander;
-#    Taste 'E' = nur Event-Kamera/Dual umschalten, 'V' = Ansicht wechseln, 'R'/LEERTASTE = Aufnahme)
+# 1. Dual-Aufnahme mit nativem metavision_viewer + USB-RGB-Kamera
+#    (LEERTASTE im 'CD Events'-Fenster startet/stoppt parallele .raw + _rgb.mp4 Aufnahme; --also-h5 exportiert zusätzlich .h5)
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py --also-h5 --no-rgb-preview
 
-# 2. Speicherspar-Modus (6x-18x kleinere .h5-Dateien) oder natives Prophesee .raw (~2 B/Event)
-& "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py --low-storage
-& "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py --formats h5 dat raw
+# 2. Alternativ: Python-Backend (--backend python) oder Speicherspar-Modus (--low-storage)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py --backend python --low-storage
 
 # 3. Nur Event-Kamera (ohne RGB-Kamera) direkt 10 Sekunden aufnehmen und danach beenden
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py `

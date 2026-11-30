@@ -127,41 +127,40 @@ Im Aalborg-Datensatz (`by9wy6fxsr` v2) sind `Strand Coreout`-Aufnahmen im Rohbil
 > [!NOTE]
 > Eine **vollständige Referenz aller Skripte, CLI-Parameter und Workflows** befindet sich in **[`docs/SCRIPTS_GUIDE.md`](docs/SCRIPTS_GUIDE.md)**.
 
-### 0. Dual-Kamera Live-Feed & Synchronisierte Aufnahme: Event + RGB (`scripts/show_imx636_feed.py` & `scripts/play_recording.py`)
-Zeigt den Live-Feed einer angeschlossenen **Prophesee IMX636 Event-Kamera** (1280×720) sowie **parallel eine per USB angeschlossene RGB-Kamera** (z. B. `UGREEN Camera`) nebeneinander an und nimmt beide Streams zeitsynchronisiert auf:
-- **Event-Stream:** `.h5` (Standard) sowie optional simultan `.dat`, `.raw`, `.npz` und `.csv`
+### 0. Dual-Kamera Live-Feed & Synchronisierte Aufnahme: `metavision_viewer` + RGB (`scripts/show_imx636_feed.py` & `scripts/play_recording.py`)
+Startet standardmäßig das **native C++-Programm `metavision_viewer.exe`** für die **Prophesee IMX636 Event-Kamera** (`1280×720`, extrem flüssig & kompakt im `.raw`-Format mit `~2 Bytes/Event`) sowie **parallel die USB-RGB-Kamera** (`UGREEN Camera`):
+- **Event-Stream:** `<name>.raw` (Standard über `metavision_viewer`), optional mit `--also-h5` zusätzlich als kompaktes `.h5` (bzw. direkt im `--backend python` als `.h5`, `.dat`, `.npz`, `.csv`)
 - **RGB-Stream:** `<name>_rgb.mp4` + `<name>_rgb_timestamps.csv` + `<name>_sync.json`
 
-Die Pfade zur lokalen OpenEB-Kompilierung werden vom Skript automatisch gesetzt.
+Die Pfade zur lokalen OpenEB-Kompilierung (inkl. Windows-Umlaut-Workaround) werden automatisch gesetzt.
 
-- **Tastatursteuerung im Live-Fenster (`show_imx636_feed.py`):**
-  - `E`: Direkt umschalten zwischen **nur Event-Kamera (Vollbild)** und **Dual-Ansicht** (beide Kameras nehmen im Hintergrund weiterhin parallel auf!)
-  - `V`: Ansicht zyklisch wechseln (`DUAL` → `EVENT` → `RGB`)
-  - `R` oder `LEERTASTE`: Parallele Aufnahme beider Kameras starten / stoppen (roter `REC`-Indikator mit Laufzeit, Events & RGB-Frames)
-  - `Q` oder `ESC`: Beenden (laufende Aufnahme wird sauber gespeichert)
+- **Tastatursteuerung:**
+  - `LEERTASTE` im `CD Events`-Fenster (`metavision_viewer`): **Parallele Aufnahme beider Kameras (`.raw` + `_rgb.mp4`) starten / stoppen**
+  - `Q` / `ESC` im `CD Events`-Fenster: Beenden (laufende Aufnahme wird sauber gespeichert)
+  - `H` / `E` im RGB-Vorschaufenster (oder `--no-rgb-preview`): RGB-Vorschau ausblenden (Aufnahme läuft im Hintergrund weiter)
+  - Im Python-Backend (`--backend python`): `E` = Vollbild Event ↔ Dual, `V` = `DUAL` → `EVENT` → `RGB`, `R` / `LEERTASTE` = Aufnahme
 
 > [!TIP]
-> `.h5`-Aufnahmen werden asynchron auf einem Hintergrund-Writer-Thread standardmäßig im kompakten spaltenweisen **`compact` + `gzip`-HDF5-Format (`~3,7 Bytes/Event`, ~3,3× kleiner als zuvor)** geschrieben und bleiben zu 100 % kompatibel mit `load_events_h5`. Mit `--low-storage` (kombiniert `compact` + `gzip` + `2 ms` Pixel-Refraktärfilter + Hardware-ERC + Anti-Flicker + Trail-Filter) oder `--formats raw` (`~2 Bytes/Event`) sinkt der Speicherbedarf um **6×–18×**.
+> Im `metavision_viewer`-Modus läuft die Event-Kamera nativ in C++ (`~2 Bytes/Event`), ohne den Stream durch Python zu belasten. Mit `--also-h5` wird nach dem Stoppen automatisch zusätzlich eine kompakte `compact`+`gzip`-`.h5`-Datei (`~3,7 Bytes/Event`) erzeugt.
 
 ```powershell
 # 1. Angeschlossene RGB-Kameras prüfen
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --list-rgb-cameras
 
-# 2. Dual-Live-Feed anzeigen (Taste 'R' startet/stoppt parallele Event + RGB Aufnahme nach data/recordings/)
+# 2. Dual-Live-Feed mit nativem metavision_viewer + USB-RGB-Kamera (LEERTASTE im 'CD Events' startet/stoppt Aufnahme)
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py
 
-# 3. Gezielte RGB-Kamera + mehrere Event-Formate (.h5, .dat, .raw) gleichzeitig aufnehmen
-& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --rgb-camera UGREEN --formats h5 dat raw
+# 3. Nach Stopp zusätzlich automatisch kompaktes .h5 erzeugen (optional ohne separates RGB-Vorschaufenster)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --also-h5 --no-rgb-preview
 
-# 4. Direkt beim Start 10 Sekunden Dual-Aufnahme in eine Zieldatei starten und danach schließen
-& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py `
-  --record data/recordings/seil_aufnahme_01.h5 --duration 10 --exit-after-record
+# 4. Alternativ: Python Side-by-Side Backend (--backend python) inkl. --low-storage Preset
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --backend python --low-storage
 
-# 5. Aufgenommene Datei synchronisiert (Event + RGB nebeneinander, Taste 'V' wechselt Ansicht) abspielen
+# 5. Aufgenommene Datei (.raw oder .h5) synchronisiert mit RGB nebeneinander abspielen (Taste 'E'/'V' wechselt Ansicht)
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py
-& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py -i data/recordings/seil_aufnahme_01.h5 --speed 0.25
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py -i data/recordings/seil_aufnahme_01.raw --speed 0.25
 
-# 6. Aufgenommene .h5/.dat-Datei als GIF- oder MP4-Video exportieren
+# 6. Aufgenommene .h5/.dat/.raw-Datei als GIF- oder MP4-Video exportieren
 python scripts/preview_events_video.py --input data/recordings/seil_aufnahme_01.h5 --out outputs/seil_aufnahme_01.gif
 ```
 
