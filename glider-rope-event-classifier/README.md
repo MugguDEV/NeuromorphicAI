@@ -127,6 +127,17 @@ Im Aalborg-Datensatz (`by9wy6fxsr` v2) sind `Strand Coreout`-Aufnahmen im Rohbil
 > [!NOTE]
 > Eine **vollständige Referenz aller Skripte, CLI-Parameter und Workflows** befindet sich in **[`docs/SCRIPTS_GUIDE.md`](docs/SCRIPTS_GUIDE.md)**.
 
+### Desktop Control Center GUI (`start_gui.bat` / `gui.py`)
+
+Alle Kamera-, Recorder-, Player-, Export-, Trainings-, Evaluations- und Blender-Simulationsskripte lassen sich bequem über eine gemeinsame dunkle Desktop-Oberfläche steuern (wählt automatisch `py3venv` für Kamera/Player bzw. `.venv` für PyTorch/ML):
+- **Per Doppelklick:** [`start_gui.bat`](start_gui.bat)
+- **Per Terminal:**
+  ```powershell
+  & "C:\tmp\prophesee\py3venv\Scripts\python.exe" gui.py
+  # oder im Projekt-.venv:
+  python gui.py
+  ```
+
 ### 0. Dual-Kamera Live-Feed & Synchronisierte Aufnahme: `metavision_viewer` + RGB (`scripts/show_imx636_feed.py` & `scripts/play_recording.py`)
 Startet standardmäßig das **native C++-Programm `metavision_viewer.exe`** für die **Prophesee IMX636 Event-Kamera** (`1280×720`, extrem flüssig & kompakt im `.raw`-Format mit `~2 Bytes/Event`) sowie **parallel die USB-RGB-Kamera** (`UGREEN Camera`):
 - **Event-Stream:** `<name>.raw` (Standard über `metavision_viewer`), optional mit `--also-h5` zusätzlich als kompaktes `.h5` (bzw. direkt im `--backend python` als `.h5`, `.dat`, `.npz`, `.csv`)

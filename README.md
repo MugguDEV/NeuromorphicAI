@@ -4,7 +4,7 @@ Projekt-Repository für das Fach **Neuromorphe AI**.
 
 ## Struktur
 
-- [`glider-rope-event-classifier/`](glider-rope-event-classifier/README.md) – End-to-End Event-Kamera- & SNN-Klassifikationspipeline (`SpikingEventRopeNet`) für Segelflug-Startseile inkl. **Prophesee IMX636 Live-Viewer & Multi-Format-Recorder** ([`show_imx636_feed.py`](glider-rope-event-classifier/scripts/show_imx636_feed.py)) sowie **Blender 4.x/5.x Prophesee EVK3 (IMX636) 3D-Simulator** (`glider-rope-event-classifier/blender_sim/`)
+- [`glider-rope-event-classifier/`](glider-rope-event-classifier/README.md) – End-to-End Event-Kamera- & SNN-Klassifikationspipeline (`SpikingEventRopeNet`) für Segelflug-Startseile inkl. **Desktop Control Center GUI** ([`start_gui.bat`](glider-rope-event-classifier/start_gui.bat) / [`gui.py`](glider-rope-event-classifier/gui.py)), **Prophesee IMX636 Live-Viewer & Multi-Format-Recorder** ([`show_imx636_feed.py`](glider-rope-event-classifier/scripts/show_imx636_feed.py)) sowie **Blender 4.x/5.x Prophesee EVK3 (IMX636) 3D-Simulator** (`glider-rope-event-classifier/blender_sim/`)
 - [`glider-rope-event-classifier/docs/SCRIPTS_GUIDE.md`](glider-rope-event-classifier/docs/SCRIPTS_GUIDE.md) – **Ausführliches Handbuch zu allen Skripten & CLI-Modulen** (Live-Kamera-Feed & `.h5`/`.dat`/`.raw`/`.npz`/`.csv`-Aufnahme, Video-Preview-Export, Datensatzgenerierung, SNN/CNN/ResNet/ConvGRU/ViT-Training, Evaluierung & Stream-Inferenz)
 - [`scripts/setup_openeb_windows.ps1`](scripts/setup_openeb_windows.ps1) / [`scripts/setup_openeb_windows.bat`](scripts/setup_openeb_windows.bat) – Universelles 1-Klick-Installations- und Build-Skript für OpenEB 5.2.0 auf Windows 10/11
 - `openeb/` – [Prophesee OpenEB](https://github.com/prophesee-ai/openeb) als Git-Submodul (Tag `5.2.0`, inkl. `hdf5_ecf`)
@@ -22,8 +22,14 @@ cd NeuromorphicAI
 
 Das Skript [`scripts/setup_openeb_windows.ps1`](scripts/setup_openeb_windows.ps1) (bzw. per Doppelklick `scripts\setup_openeb_windows.bat`) läuft auf jedem Windows-10/11-PC vollautomatisch durch: initialisiert fehlende Submodule, umgeht Umlaute/Leerzeichen im Pfad automatisch per NTFS-Junction, lädt bei Bedarf Python 3.10.11, CMake, FFmpeg, Visual Studio Build Tools & `vcpkg` nach, kompiliert OpenEB 5.2.0 (`Release`) und legt im Repo-Root einen fertigen Starter **`openeb_shell.cmd`** an. Details siehe [Windows Setup Guide](docs/openeb_windows_setup.md).
 
-## Schnellstart: Dual-Kamera Live-Feed & Aufnahme (IMX636 Event + USB RGB)
+## Schnellstart: Desktop Control Center GUI & Dual-Kamera Live-Feed
 
+**Option A – Grafische Oberfläche (empfohlen):** Doppelklick auf [`glider-rope-event-classifier/start_gui.bat`](glider-rope-event-classifier/start_gui.bat) oder per CLI:
+```powershell
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/gui.py
+```
+
+**Option B – Direkt per CLI:**
 ```powershell
 # 0. Angeschlossene RGB-Kameras prüfen
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py --list-rgb-cameras
