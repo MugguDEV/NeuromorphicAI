@@ -28,7 +28,7 @@ from src.metrics import (
     run_inference,
     select_device,
 )
-from src.snn_model import SpikingEventRopeNet, compute_model_loss, load_checkpoint_model
+from src.snn_model import SpikingEventRopeNet, compute_model_loss, get_arch_prefix, load_checkpoint_model
 
 
 def set_seed(seed: int) -> None:
@@ -182,7 +182,7 @@ def main() -> None:
 
     outputs_dir = resolve_path(cfg, cfg["paths"]["outputs_dir"])
     cfg_arch = str(cfg.get("model", {}).get("arch", "snn")).lower()
-    default_prefix = "snn_" if cfg_arch == "snn" else ""
+    default_prefix = get_arch_prefix(cfg_arch)
     pretrained_ckpt = (
         Path(args.pretrained)
         if args.pretrained

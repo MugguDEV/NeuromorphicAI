@@ -11,7 +11,7 @@ import numpy as np
 import torch
 import yaml
 
-from blender_sim import ALL_ROPE_CLASSES, INTACT_CLASSES
+from blender_sim import ALL_CABLE_TYPES, ALL_ROPE_CLASSES, INTACT_CLASSES
 from blender_sim.camera_rig import compute_camera_vectors, sample_optics_and_kinematics
 from blender_sim.defect_generator import (
     make_rope_modifiers,
@@ -223,12 +223,91 @@ class TestBlenderEVK3Sim(unittest.TestCase):
                 subtypes.add(j["subtype"])
                 labels.append(0 if j["subtype"] in INTACT_CLASSES else 1)
 
-            self.assertTrue( seeds_by_split["train"].isdisjoint(seeds_by_split["val"]) )
-            self.assertTrue( seeds_by_split["train"].isdisjoint(seeds_by_split["test"]) )
-            self.assertTrue( seeds_by_split["val"].isdisjoint(seeds_by_split["test"]) )
+            self.assertTrue(seeds_by_split["train"].isdisjoint(seeds_by_split["val"]))
+            self.assertTrue(seeds_by_split["train"].isdisjoint(seeds_by_split["test"]))
+            self.assertTrue(seeds_by_split["val"].isdisjoint(seeds_by_split["test"]))
             self.assertEqual(subtypes, set(ALL_ROPE_CLASSES))
             # 50% intact (intact + splice_ok) / 50% damaged
             self.assertEqual(sum(labels), 20)
+            # All 4 cable types represented across both intact and damaged
+            cables_intact = {j["cable_type"] for j in jobs if j["subtype"] in INTACT_CLASSES}
+            cables_damaged = {j["cable_type"] for j in jobs if j["subtype"] not in INTACT_CLASSES}
+            self.assertEqual(cables_intact, set(ALL_CABLE_TYPES))
+            self.assertEqual(cables_damaged, set(ALL_CABLE_TYPES))
+
+            # Prototype showcase covers all 6 classes, all 4 cable types, and all 3 splits
+            proto_jobs = build_batch_jobs(self.sim_cfg, Path(tmp), prototype_all_classes=True)
+            self.assertEqual(len(proto_jobs), 12)
+            self.assertEqual({j["subtype"] for j in proto_jobs}, set(ALL_ROPE_CLASSES))
+            self.assertEqual({j["cable_type"] for j in proto_jobs}, set(ALL_CABLE_TYPES))
+            self.assertEqual({j["split"] for j in proto_jobs}, {"train", "val", "test"})
+
+            # Forced single cable type
+            steel_jobs = build_batch_jobs(
+                self.sim_cfg, Path(tmp), num_clips=8, cable_type="steel_wire_6strand"
+            )
+            self.assertEqual({j["cable_type"] for j in steel_jobs}, {"steel_wire_6strand"})
+
+    def test_all_four_cable_types_and_six_classes_matrix(self) -> None:
+        rng = np.random.default_rng(777)
+        s_grid = np.linspace(-0.5, 0.5, 201)
+
+        for ct in ALL_CABLE_TYPES:
+            spec = sample_rope_spec(self.sim_cfg, rng, forced_cable_type=ct)
+            self.assertEqual(spec.construction, ct)
+            if ct == "steel_wire_6strand":
+                self.assertTrue(spec.is_steel)
+                self.assertGreaterEqual(spec.metallic, 0.80)
+                self.assertEqual(spec.num_strands, 6)
+            elif ct == "dyneema_braid_12":
+                self.assertFalse(spec.is_steel)
+                self.assertEqual(spec.num_strands, 12)
+            elif ct == "twisted_3strand":
+                self.assertEqual(spec.num_strands, 3)
+            elif ct == "kernmantle_sheathed":
+                self.assertEqual(spec.num_strands, 1)
+
+            for cls_name in ALL_ROPE_CLASSES:
+                sev = "none" if cls_name in INTACT_CLASSES else "heavy"
+                d_spec = plan_defect_spec(cls_name, sev, spec, rng)
+                rad_fn, melt_fn, gaps, parted = make_rope_modifiers(spec, d_spec)
+                scales = rad_fn(s_grid)
+                self.assertTrue(np.all(np.isfinite(scales)))
+                self.assertTrue(np.all(scales > 0.2))
+                if cls_name == "cut_strand":
+                    self.assertGreaterEqual(len(gaps), 1)
+                    for idx_s in gaps:
+                        self.assertGreaterEqual(idx_s, 0)
+                        self.assertLess(idx_s, max(1, spec.num_strands))
+                elif cls_name == "core_out":
+                    self.assertIsNotNone(parted)
+                elif cls_name == "necking_melt":
+                    self.assertTrue(bool(np.any(melt_fn(s_grid))))
+
+    def test_moving_vehicle_kinematics_modes(self) -> None:
+        # Default config is vehicle_moving -> samples vehicle_active / vehicle_no_payout
+        modes_seen = set()
+        for seed in range(25):
+            ok = sample_optics_and_kinematics(self.sim_cfg, np.random.default_rng(seed))
+            modes_seen.add(ok.mounting_mode)
+            self.assertIn(ok.mounting_mode, {"vehicle_active", "vehicle_no_payout"})
+            self.assertGreater(ok.vehicle_speed_m_s, 5.0)
+            self.assertGreater(ok.surge_amp_m, 0.0)
+            self.assertGreater(ok.turf_amp_m, 0.0)
+            self.assertGreater(ok.pitch_vib_rad, 0.0)
+            self.assertGreater(ok.roll_vib_rad, 0.0)
+            self.assertGreater(ok.yaw_vib_rad, 0.0)
+            self.assertGreater(ok.dt_us, 0)
+        self.assertEqual(modes_seen, {"vehicle_active", "vehicle_no_payout"})
+
+        # Static override disables vehicle velocity & surge
+        ok_static = sample_optics_and_kinematics(
+            self.sim_cfg, np.random.default_rng(99), mounting_override="static"
+        )
+        self.assertEqual(ok_static.mounting_mode, "static")
+        self.assertEqual(ok_static.vehicle_speed_m_s, 0.0)
+        self.assertEqual(ok_static.surge_amp_m, 0.0)
+        self.assertGreater(ok_static.rope_speed_m_s, 0.0)
 
 
 if __name__ == "__main__":

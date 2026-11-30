@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import shutil
 import subprocess
@@ -74,8 +75,19 @@ def load_sim_config(config_path: str | Path) -> dict[str, Any]:
         )
 
 
+def _purge_render_result_images() -> None:
+    """Drop cached Render Result / Viewer Node pixel buffers so GPU/host RAM does not grow."""
+    import bpy
+
+    for img in list(bpy.data.images):
+        try:
+            bpy.data.images.remove(img)
+        except Exception:
+            pass
+
+
 def clear_blender_scene() -> None:
-    """Cleanly remove all objects, meshes, materials, cameras, lights, and worlds between clips."""
+    """Cleanly remove all objects, meshes, materials, images, orphans, and run GC between clips."""
     import bpy
 
     for obj in list(bpy.data.objects):
@@ -83,13 +95,28 @@ def clear_blender_scene() -> None:
     for block_collection in (
         bpy.data.meshes,
         bpy.data.materials,
+        bpy.data.node_groups,
+        bpy.data.textures,
         bpy.data.cameras,
         bpy.data.lights,
         bpy.data.worlds,
         bpy.data.curves,
     ):
         for block in list(block_collection):
-            block_collection.remove(block)
+            try:
+                block_collection.remove(block)
+            except Exception:
+                pass
+    _purge_render_result_images()
+    if hasattr(bpy.data, "orphans_purge"):
+        try:
+            bpy.data.orphans_purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)
+        except TypeError:
+            try:
+                bpy.data.orphans_purge()
+            except Exception:
+                pass
+    gc.collect()
 
 
 def configure_event_camera_render_settings(
@@ -103,7 +130,7 @@ def configure_event_camera_render_settings(
     Enforce mandatory Event-Camera HDR rendering rules (Phase 3):
       1. Linear HDR OpenEXR 16-bit half-float with `view_transform = 'Raw'` (no AgX/Filmic clipping)
       2. Strictly zero motion blur (`use_motion_blur = False`)
-      3. Deterministic flicker-free EEVEE Next (Blender 4.2+) / EEVEE (Blender 4.0/4.1)
+      3. Deterministic flicker-free EEVEE Next (Blender 4.2+/5.x) / EEVEE (Blender 4.0/4.1)
     """
     import bpy
 
@@ -130,6 +157,12 @@ def configure_event_camera_render_settings(
     scene.render.resolution_percentage = 100
     scene.render.pixel_aspect_x = 1.0
     scene.render.pixel_aspect_y = 1.0
+
+    # Prevent UI/GPU readback race & release GPU resources cleanly after each frame/clip
+    if hasattr(scene.render, "use_lock_interface"):
+        scene.render.use_lock_interface = True
+    if hasattr(scene.render, "use_persistent_data"):
+        scene.render.use_persistent_data = False
 
     # Mandatory Rule 2: Disable motion blur
     scene.render.use_motion_blur = False
@@ -222,6 +255,7 @@ def render_single_clip(
     split: str = "train",
     forced_subtype: str | None = None,
     forced_severity: str | None = None,
+    forced_cable_type: str | None = None,
     render_scale_override: float | None = None,
     num_frames_override: int | None = None,
     taa_samples_override: int | None = None,
@@ -242,7 +276,7 @@ def render_single_clip(
         num_frames_override=num_frames_override,
         mounting_override=mounting_override,
     )
-    rope_spec = sample_rope_spec(cfg, rng)
+    rope_spec = sample_rope_spec(cfg, rng, forced_cable_type=forced_cable_type)
     subtype, severity = sample_class_and_severity(
         cfg,
         rng,
@@ -272,27 +306,29 @@ def render_single_clip(
     )
     rig = build_evk3_camera_and_rope_rig(scene=scene, spec=ok_spec, rope_focus_pt=rope_focus_pt)
 
-    fiber_mat, melt_mat, core_mat = create_rope_materials(rope_spec, seed=int(seed))
+    primary_mat, melt_mat, core_mat, tracer_mat = create_rope_materials(rope_spec, seed=int(seed))
     radius_fn, melt_fn, strand_gaps, parted_zone = make_rope_modifiers(rope_spec, defect_spec)
     build_rope_mesh(
         spec=rope_spec,
         parent_obj=rig["rope_rig"],
-        fiber_mat=fiber_mat,
+        primary_mat=primary_mat,
         melt_mat=melt_mat,
+        core_mat=core_mat,
+        tracer_mat=tracer_mat,
         radius_scale_fn=radius_fn,
         melt_mask_fn=melt_fn,
         strand_gaps=strand_gaps,
         parted_zone=parted_zone,
     )
 
-    # Relative airflow sweeps protruding fibers opposite to rope motion
+    # Relative airflow sweeps protruding fibers opposite to cable motion
     airflow_sign = -ok_spec.motion_sign
     _, defect_kps_local = build_defect_meshes(
         parent_obj=rig["rope_rig"],
         rope_spec=rope_spec,
         defect_spec=defect_spec,
         airflow_sign=airflow_sign,
-        fiber_mat=fiber_mat,
+        primary_mat=primary_mat,
         core_mat=core_mat,
         rng=rng,
     )
@@ -357,8 +393,12 @@ def render_single_clip(
             visible_times_us.append(t_us)
 
         exr_path = exr_dir / f"frame_{frame_idx:05d}.exr"
-        scene.render.filepath = str(exr_path)
-        bpy.ops.render.render(write_still=True)
+        if not (exr_path.exists() and exr_path.stat().st_size > 2048):
+            scene.render.filepath = str(exr_path)
+            bpy.ops.render.render(write_still=True)
+            if (frame_idx + 1) % 20 == 0:
+                _purge_render_result_images()
+                gc.collect()
 
         frame_annotations.append(
             {
@@ -380,6 +420,7 @@ def render_single_clip(
         "label": int(defect_spec.label),
         "subtype": defect_spec.subtype,
         "severity": defect_spec.severity,
+        "cable_type": rope_spec.construction,
         "render_engine": chosen_engine,
         "width": ok_spec.render_width,
         "height": ok_spec.render_height,
@@ -392,6 +433,7 @@ def render_single_clip(
         "rope_apparent_px": rope_px_diam,
         "mm_per_px": round(ok_spec.mm_per_px, 4),
         "rope_speed_kmh": round(ok_spec.rope_speed_m_s * 3.6, 2),
+        "vehicle_speed_kmh": round(ok_spec.vehicle_speed_m_s * 3.6, 2),
         "focal_length_mm": ok_spec.focal_length_mm,
         "f_stop": round(ok_spec.f_stop, 2),
         "distance_m": round(ok_spec.distance_m, 3),
@@ -408,19 +450,21 @@ def render_single_clip(
     with open(gt_json_path, "w", encoding="utf-8") as f:
         json.dump(gt_payload, f, indent=2)
 
+    clear_blender_scene()
     return gt_payload
 
 
 def _parse_blender_cli_args() -> argparse.Namespace:
     argv = sys.argv
     user_args = argv[argv.index("--") + 1 :] if "--" in argv else []
-    parser = argparse.ArgumentParser(description="Headless Blender 4.x EVK3 IMX636 rope clip renderer.")
+    parser = argparse.ArgumentParser(description="Headless Blender 4.x EVK3 IMX636 cable clip renderer.")
     parser.add_argument("--config", type=str, default=str(THIS_DIR / "sim_config.yaml"))
     parser.add_argument("--jobs-json", type=str, default=None, help="Batch job queue JSON for persistent session")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--split", type=str, default="train")
     parser.add_argument("--subtype", type=str, default=None)
     parser.add_argument("--severity", type=str, default=None)
+    parser.add_argument("--cable-type", type=str, default=None)
     parser.add_argument("--exr-dir", type=str, default=None)
     parser.add_argument("--gt-json", type=str, default=None)
     parser.add_argument("--render-scale", type=float, default=None, help="Resolution % override (e.g. 25)")
@@ -447,15 +491,16 @@ def main() -> None:
                 split=str(job.get("split", "train")),
                 forced_subtype=job.get("subtype"),
                 forced_severity=job.get("severity"),
+                forced_cable_type=job.get("cable_type"),
                 render_scale_override=job.get("render_scale"),
                 num_frames_override=job.get("num_frames"),
                 taa_samples_override=job.get("taa_samples"),
                 mounting_override=job.get("mounting_mode"),
             )
             print(
-                f"[blender {idx}/{len(jobs)}] Rendered {meta['subtype']} "
-                f"({meta['width']}x{meta['height']}, {meta['num_frames']} EXR frames, "
-                f"rope={meta['rope_apparent_px']} px)"
+                f"[blender {idx}/{len(jobs)}] Rendered {meta['cable_type']} | {meta['subtype']} | "
+                f"mode={meta['mounting_mode']} ({meta['width']}x{meta['height']}, "
+                f"{meta['num_frames']} EXR frames, rope={meta['rope_apparent_px']} px)"
             )
         return
 
@@ -471,13 +516,14 @@ def main() -> None:
         split=args.split,
         forced_subtype=args.subtype,
         forced_severity=args.severity,
+        forced_cable_type=args.cable_type,
         render_scale_override=args.render_scale,
         num_frames_override=args.num_frames,
         taa_samples_override=args.taa_samples,
         mounting_override=args.mounting_mode,
     )
     print(
-        f"[blender ok] Rendered {meta['subtype']} ({meta['num_frames']} frames @ "
+        f"[blender ok] Rendered {meta['cable_type']} | {meta['subtype']} ({meta['num_frames']} frames @ "
         f"{meta['width']}x{meta['height']}) -> {args.exr_dir}"
     )
 

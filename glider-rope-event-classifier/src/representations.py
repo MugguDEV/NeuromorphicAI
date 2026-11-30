@@ -171,18 +171,22 @@ def events_to_spike_tensor(
 
 
 def events_to_model_tensor(events: EventArray, cfg: dict) -> np.ndarray:
-    """Dispatch event encoding cleanly to SNN `(T, 2, H, W)` or CNN `(C, H, W)` tensor."""
+    """
+    Dispatch event encoding to sequential `(T, 2, H, W)` tensors for temporal
+    models (`snn`, `convgru`) or dense `(C, H, W)` representations for 2D models
+    (`cnn`, `resnet`, `vit`).
+    """
     w = int(cfg["sensor"]["width"])
     h = int(cfg["sensor"]["height"])
     model_cfg = cfg.get("model", {})
     arch = str(model_cfg.get("arch", "cnn")).lower()
-    if arch == "snn":
+    if arch in {"snn", "convgru"}:
         return events_to_spike_tensor(
             events,
             width=w,
             height=h,
             num_steps=int(model_cfg.get("snn_steps", 6)),
-            binary_input=bool(model_cfg.get("snn_binary_input", False)),
+            binary_input=bool(model_cfg.get("snn_binary_input", False)) if arch == "snn" else False,
         )
     rep_cfg = cfg["representation"]
     return events_to_representation(

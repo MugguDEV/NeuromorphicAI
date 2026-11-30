@@ -25,11 +25,19 @@ import matplotlib.pyplot as plt
 import numpy as np
 import yaml
 
-from blender_sim import ALL_ROPE_CLASSES, DAMAGED_CLASSES, INTACT_CLASSES
+from blender_sim import (
+    ALL_CABLE_TYPES,
+    ALL_ROPE_CLASSES,
+    CABLE_TYPE_ALIASES,
+    DAMAGED_CLASSES,
+    INTACT_CLASSES,
+)
 from blender_sim.exr_to_prophesee import (
     convert_exr_sequence_to_events,
     sample_imx636_params,
 )
+from src.dataset import project_events_to_sensor
+from src.event_io import EventArray, load_events
 from src.representations import events_to_spike_tensor, render_event_preview
 
 
@@ -107,6 +115,32 @@ def build_blender_command(blender_bin: str, jobs_json_path: Path) -> list[str]:
     return cmd
 
 
+CABLE_DISPLAY_NAMES: dict[str, str] = {
+    "dyneema_braid_12": "Dyneema 12-Braid",
+    "kernmantle_sheathed": "Kernmantel (Mantel+Kern)",
+    "twisted_3strand": "3-Strang PP gedreht",
+    "steel_wire_6strand": "Stahlseil 6-litzig",
+}
+
+# Compact 12-clip moving-vehicle showcase: every cable type appears both intact
+# and damaged, all 6 classes are covered, and every split is 50/50 balanced.
+PROTOTYPE_PLAN: tuple[tuple[str, str, str, str], ...] = (
+    # (split, subtype, cable_type, mounting_mode)
+    ("train", "intact", "dyneema_braid_12", "vehicle_active"),
+    ("train", "fray_chafing", "dyneema_braid_12", "vehicle_no_payout"),
+    ("train", "splice_ok", "kernmantle_sheathed", "vehicle_no_payout"),
+    ("train", "cut_strand", "kernmantle_sheathed", "vehicle_active"),
+    ("train", "intact", "twisted_3strand", "vehicle_no_payout"),
+    ("train", "necking_melt", "twisted_3strand", "vehicle_active"),
+    ("train", "intact", "steel_wire_6strand", "vehicle_active"),
+    ("train", "core_out", "steel_wire_6strand", "vehicle_no_payout"),
+    ("val", "intact", "kernmantle_sheathed", "vehicle_active"),
+    ("val", "fray_chafing", "steel_wire_6strand", "vehicle_active"),
+    ("test", "splice_ok", "dyneema_braid_12", "vehicle_no_payout"),
+    ("test", "core_out", "kernmantle_sheathed", "vehicle_active"),
+)
+
+
 def _build_split_class_schedule(
     n_clips: int,
     cfg: dict[str, Any],
@@ -143,6 +177,65 @@ def _build_split_class_schedule(
     return schedule
 
 
+def _assign_cable_types(
+    schedule: list[tuple[str, str]],
+    counters: dict[str, int],
+    forced_cable_type: str | None = None,
+) -> list[str]:
+    """
+    Round-robin the 4 cable constructions independently over intact and damaged
+    clips (counters persist across splits), so every cable type is seen with
+    both labels and the global distribution stays uniform.
+    """
+    out: list[str] = []
+    for subtype, _sev in schedule:
+        if forced_cable_type is not None:
+            out.append(forced_cable_type)
+            continue
+        group = "intact" if subtype in INTACT_CLASSES else "damaged"
+        k = counters[group]
+        out.append(ALL_CABLE_TYPES[k % len(ALL_CABLE_TYPES)])
+        counters[group] = k + 1
+    return out
+
+
+def _make_job(
+    output_dir: Path,
+    idx: int,
+    seed: int,
+    split: str,
+    subtype: str,
+    severity: str,
+    cable_type: str | None,
+    mounting_mode: str | None,
+    local_i: int,
+    render_scale: float | None,
+    num_frames: int | None,
+    taa_samples: int | None,
+    keep_preview: bool,
+) -> dict[str, Any]:
+    cls_folder = "intact" if subtype in INTACT_CLASSES else "damaged"
+    ct_tag = f"{cable_type}_" if cable_type else ""
+    clip_name = f"{ct_tag}{subtype}_{local_i:04d}"
+    return {
+        "job_index": idx,
+        "seed": seed,
+        "split": split,
+        "subtype": subtype,
+        "severity": severity,
+        "cable_type": cable_type,
+        "clip_name": clip_name,
+        "out_stem": str(output_dir / split / cls_folder / clip_name),
+        "exr_dir": str(output_dir / "_tmp_exr" / f"{split}_{clip_name}"),
+        "gt_json_path": str(output_dir / "_tmp_exr" / f"{split}_{clip_name}_gt.json"),
+        "render_scale": render_scale,
+        "num_frames": num_frames,
+        "taa_samples": taa_samples,
+        "mounting_mode": mounting_mode,
+        "keep_preview": keep_preview,
+    }
+
+
 def build_batch_jobs(
     cfg: dict[str, Any],
     output_dir: Path,
@@ -152,42 +245,45 @@ def build_batch_jobs(
     num_frames: int | None = None,
     taa_samples: int | None = None,
     mounting_mode: str | None = None,
+    cable_type: str | None = None,
 ) -> list[dict[str, Any]]:
     """
     Build leakage-free batch jobs with strictly disjoint seed namespaces across
-    `train` (70%), `val` (15%), and `test` (15%).
+    `train` (70%), `val` (15%), and `test` (15%), stratified over the 6 rope
+    classes and the 4 cable constructions.
     """
+    if cable_type is not None:
+        cable_type = CABLE_TYPE_ALIASES.get(cable_type, cable_type)
+        if cable_type not in ALL_CABLE_TYPES:
+            raise ValueError(f"Unknown cable type '{cable_type}'. Expected one of {ALL_CABLE_TYPES}.")
+
     base_seed = int(cfg.get("seed", 20261129))
     ecfg = cfg["export"]
     total = int(num_clips if num_clips is not None else ecfg.get("target_clips", 2400))
 
     if prototype_all_classes:
-        # Compact 6-clip showcase covering every single procedural class once
         jobs: list[dict[str, Any]] = []
-        split_cycle = ["train", "train", "train", "train", "val", "test"]
-        for idx, subtype in enumerate(ALL_ROPE_CLASSES):
-            sp = split_cycle[idx % len(split_cycle)]
+        split_local: dict[str, int] = {"train": 0, "val": 0, "test": 0}
+        for idx, (sp, subtype, ct, mode) in enumerate(PROTOTYPE_PLAN):
+            local_i = split_local[sp]
+            split_local[sp] += 1
             sev = "none" if subtype in INTACT_CLASSES else "medium"
-            clip_seed = base_seed + SPLIT_SEED_OFFSETS[sp] + idx
-            cls_folder = "intact" if subtype in INTACT_CLASSES else "damaged"
-            clip_name = f"{subtype}_{idx:04d}"
             jobs.append(
-                {
-                    "job_index": idx,
-                    "seed": clip_seed,
-                    "split": sp,
-                    "subtype": subtype,
-                    "severity": sev,
-                    "clip_name": clip_name,
-                    "out_stem": str(output_dir / sp / cls_folder / clip_name),
-                    "exr_dir": str(output_dir / "_tmp_exr" / f"{sp}_{clip_name}"),
-                    "gt_json_path": str(output_dir / "_tmp_exr" / f"{sp}_{clip_name}_gt.json"),
-                    "render_scale": render_scale,
-                    "num_frames": num_frames,
-                    "taa_samples": taa_samples,
-                    "mounting_mode": mounting_mode,
-                    "keep_preview": True,
-                }
+                _make_job(
+                    output_dir=output_dir,
+                    idx=idx,
+                    seed=base_seed + SPLIT_SEED_OFFSETS[sp] + local_i,
+                    split=sp,
+                    subtype=subtype,
+                    severity=sev,
+                    cable_type=cable_type or ct,
+                    mounting_mode=mounting_mode or mode,
+                    local_i=local_i,
+                    render_scale=render_scale,
+                    num_frames=num_frames,
+                    taa_samples=taa_samples,
+                    keep_preview=True,
+                )
             )
         return jobs
 
@@ -205,7 +301,8 @@ def build_batch_jobs(
 
     split_counts = [("train", n_train), ("val", n_val), ("test", n_test)]
     jobs = []
-    seen_preview_classes: set[str] = set()
+    seen_preview_keys: set[tuple[str, ...]] = set()
+    cable_counters = {"intact": 0, "damaged": 1}
     global_idx = 0
 
     for sp, count in split_counts:
@@ -213,31 +310,29 @@ def build_batch_jobs(
             continue
         sp_rng = np.random.default_rng(base_seed + SPLIT_SEED_OFFSETS[sp])
         sched = _build_split_class_schedule(count, cfg, sp_rng)
-        for local_i, (subtype, sev) in enumerate(sched):
-            clip_seed = base_seed + SPLIT_SEED_OFFSETS[sp] + local_i
-            cls_folder = "intact" if subtype in INTACT_CLASSES else "damaged"
-            clip_name = f"{subtype}_{local_i:04d}"
-            want_preview = subtype not in seen_preview_classes
-            if want_preview:
-                seen_preview_classes.add(subtype)
+        cables = _assign_cable_types(sched, cable_counters, forced_cable_type=cable_type)
+        for local_i, ((subtype, sev), ct) in enumerate(zip(sched, cables)):
+            label_group = "intact" if subtype in INTACT_CLASSES else "damaged"
+            keys = [("class", subtype), ("cable", ct, label_group)]
+            want_preview = any(k not in seen_preview_keys for k in keys)
+            seen_preview_keys.update(keys)
 
             jobs.append(
-                {
-                    "job_index": global_idx,
-                    "seed": clip_seed,
-                    "split": sp,
-                    "subtype": subtype,
-                    "severity": sev,
-                    "clip_name": clip_name,
-                    "out_stem": str(output_dir / sp / cls_folder / clip_name),
-                    "exr_dir": str(output_dir / "_tmp_exr" / f"{sp}_{clip_name}"),
-                    "gt_json_path": str(output_dir / "_tmp_exr" / f"{sp}_{clip_name}_gt.json"),
-                    "render_scale": render_scale,
-                    "num_frames": num_frames,
-                    "taa_samples": taa_samples,
-                    "mounting_mode": mounting_mode,
-                    "keep_preview": want_preview,
-                }
+                _make_job(
+                    output_dir=output_dir,
+                    idx=global_idx,
+                    seed=base_seed + SPLIT_SEED_OFFSETS[sp] + local_i,
+                    split=sp,
+                    subtype=subtype,
+                    severity=sev,
+                    cable_type=ct,
+                    mounting_mode=mounting_mode,
+                    local_i=local_i,
+                    render_scale=render_scale,
+                    num_frames=num_frames,
+                    taa_samples=taa_samples,
+                    keep_preview=want_preview,
+                )
             )
             global_idx += 1
 
@@ -251,12 +346,31 @@ def build_batch_jobs(
     return jobs
 
 
+# --------------------------------------------------------------------------- #
+# Previews
+# --------------------------------------------------------------------------- #
+
+
+def _preview_title(gt: dict[str, Any]) -> str:
+    is_dmg = int(gt["label"]) == 1
+    tag = "DAMAGED" if is_dmg else "INTACT"
+    ct = str(gt.get("cable_type", "dyneema_braid_12"))
+    mode = str(gt.get("mounting_mode", "static"))
+    return (
+        f"{CABLE_DISPLAY_NAMES.get(ct, ct)} | {tag}: {gt['subtype']} ({gt['severity']})\n"
+        f"{mode}: v_veh={float(gt.get('vehicle_speed_kmh', 0.0)):.0f} km/h, "
+        f"v_rope={float(gt['rope_speed_kmh']):.0f} km/h | "
+        f"f={gt['focal_length_mm']:.0f}mm, D={gt['distance_m']:.2f}m"
+    )
+
+
 def save_diagnostic_preview_grid(
     preview_items: list[dict[str, Any]],
     out_png: Path,
+    suptitle: str | None = None,
 ) -> None:
     """
-    Render a 3-column diagnostic figure per class:
+    Render a 3-column diagnostic figure (one row per clip):
       Col 1: Tone-mapped linear OpenEXR mid-frame + projected 3D->2D Ground-Truth BBox
       Col 2: Simulated Prophesee EVK3 IMX636 ON/OFF Event Frame + rate [MEv/s]
       Col 3: Speed-invariant SNN Spike Tensor mid-step (`events_to_spike_tensor`)
@@ -265,20 +379,20 @@ def save_diagnostic_preview_grid(
         return
 
     n_rows = len(preview_items)
-    fig, axes = plt.subplots(n_rows, 3, figsize=(13.5, 2.65 * n_rows))
+    fig, axes = plt.subplots(n_rows, 3, figsize=(14.5, 2.85 * n_rows + (0.5 if suptitle else 0.0)))
     if n_rows == 1:
         axes = np.expand_dims(axes, axis=0)
 
     for r_i, item in enumerate(preview_items):
-        rgb = item["mid_rgb"]
+        rgb = item.get("mid_rgb")
         ev = item["events"]
         gt = item["gt_meta"]
         w, h = ev.width, ev.height
+        ev_img = render_event_preview(ev, width=w, height=h, dark_bg=True)
 
         ax0, ax1, ax2 = axes[r_i, 0], axes[r_i, 1], axes[r_i, 2]
-        ax0.imshow(rgb)
+        ax0.imshow(rgb if rgb is not None else ev_img)
 
-        # Draw mid-frame 3D->2D target bounding box
         mid_f = gt["frames"][len(gt["frames"]) // 2]
         bbox = mid_f.get("target_bbox_xyxy")
         is_dmg = int(gt["label"]) == 1
@@ -287,42 +401,385 @@ def save_diagnostic_preview_grid(
             box_col = "#ef4444" if is_dmg else "#22c55e"
             ax0.add_patch(
                 patches.Rectangle(
-                    (x0, y0),
-                    x1 - x0,
-                    y1 - y0,
-                    linewidth=1.8,
-                    edgecolor=box_col,
-                    facecolor="none",
+                    (x0, y0), x1 - x0, y1 - y0, linewidth=1.8, edgecolor=box_col, facecolor="none"
                 )
             )
-        tag = "DAMAGED" if is_dmg else "INTACT"
-        ax0.set_title(
-            f"{tag}: {gt['subtype']} ({gt['severity']})\n"
-            f"f={gt['focal_length_mm']:.0f}mm, D={gt['distance_m']:.2f}m, v={gt['rope_speed_kmh']:.1f}km/h",
-            fontsize=8.5,
-        )
+        ax0.set_title(_preview_title(gt), fontsize=7.6)
         ax0.axis("off")
 
-        ev_img = render_event_preview(ev, width=w, height=h, dark_bg=True)
         ax1.imshow(ev_img)
         ax1.set_title(
-            f"EVK3 IMX636 Events (N={len(ev):,})\n"
+            f"EVK3 IMX636 Events (N={len(ev):,}) inkl. Wiesen-Optical-Flow\n"
             f"{gt['event_rate_mev_s']:.2f} MEv/s | ON={gt['on_polarity_fraction']*100:.1f}%",
-            fontsize=8.5,
+            fontsize=7.6,
         )
         ax1.axis("off")
 
-        spk = events_to_spike_tensor(ev, width=128, height=96, num_steps=6)
+        ev_proj = project_events_to_sensor(ev, target_width=128, target_height=96)
+        spk = events_to_spike_tensor(ev_proj, width=128, height=96, num_steps=6)
         spk_vis = spk[3, 0] - spk[3, 1]
         ax2.imshow(spk_vis, cmap="bwr", vmin=-2.0, vmax=2.0)
-        ax2.set_title("SNN Input Step t=3/6 (128×96)\nEqual-Event-Count Spike Bin", fontsize=8.5)
+        ax2.set_title("SNN Input Step t=3/6 (128×96)\nEqual-Event-Count Spike Bin", fontsize=7.6)
         ax2.axis("off")
 
-    plt.tight_layout()
+    if suptitle:
+        fig.suptitle(suptitle, fontsize=11, fontweight="bold")
+        plt.tight_layout(rect=(0.0, 0.0, 1.0, 0.965))
+    else:
+        plt.tight_layout()
     out_png.parent.mkdir(parents=True, exist_ok=True)
-    plt.savefig(out_png, dpi=145)
+    plt.savefig(out_png, dpi=140)
     plt.close(fig)
     print(f"[ok] Saved EVK3 Blender preview grid -> {out_png}")
+
+
+def select_class_preview_items(preview_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """First available clip per rope class, in canonical class order."""
+    chosen: list[dict[str, Any]] = []
+    for cls in ALL_ROPE_CLASSES:
+        for it in preview_items:
+            if it["gt_meta"]["subtype"] == cls:
+                chosen.append(it)
+                break
+    return chosen
+
+
+def select_cable_preview_items(
+    preview_items: list[dict[str, Any]],
+    prefer_damaged: bool = True,
+) -> list[dict[str, Any]]:
+    """One clip per cable construction (damaged preferred so the defect is visible)."""
+    chosen: list[dict[str, Any]] = []
+    for ct in ALL_CABLE_TYPES:
+        cands = [it for it in preview_items if it["gt_meta"].get("cable_type") == ct]
+        if not cands:
+            continue
+        if prefer_damaged:
+            dmg = [it for it in cands if int(it["gt_meta"]["label"]) == 1]
+            cands = dmg or cands
+        chosen.append(cands[0])
+    return chosen
+
+
+def _event_window_image(ev: Any, t0: int, t1: int) -> np.ndarray:
+    mask = (ev.t >= t0) & (ev.t < t1)
+    sub = EventArray(
+        x=ev.x[mask], y=ev.y[mask], t=ev.t[mask], p=ev.p[mask], width=ev.width, height=ev.height
+    )
+    return render_event_preview(sub, width=ev.width, height=ev.height, dark_bg=True)
+
+
+def save_moving_vehicle_gif(
+    preview_items: list[dict[str, Any]],
+    out_gif: Path,
+    sub_steps: int = 3,
+    upscale: int = 2,
+    frame_ms: int = 180,
+    max_gif_frames: int = 36,
+) -> None:
+    """
+    Animated multi-row GIF: per clip [rendered 3D HDR frame | sliding-window EVK3
+    ON/OFF events]. Automatically caps spatial size & frame count so high-FPS HD
+    batches stay fast and low-memory.
+    """
+    from PIL import Image, ImageDraw
+
+    items = list(preview_items)
+    if not items:
+        return
+
+    n_counts = [
+        int(it["rgb_stack"].shape[0])
+        if it.get("rgb_stack") is not None
+        else max(6, min(24, len(it["gt_meta"].get("timestamps_us", []))))
+        for it in items
+    ]
+    n_render = min(n_counts)
+    if n_render < 2:
+        return
+
+    all_steps = [(k, s) for k in range(1, n_render) for s in range(1, sub_steps + 1)]
+    if len(all_steps) > max_gif_frames:
+        sel_idx = np.linspace(0, len(all_steps) - 1, max_gif_frames).round().astype(int)
+        all_steps = [all_steps[i] for i in sel_idx]
+
+    gif_frames: list[Image.Image] = []
+    label_h = 16
+    for k, s in all_steps:
+        rows: list[Image.Image] = []
+        for it in items:
+            ev = it["events"]
+            gt = it["gt_meta"]
+            ts = np.asarray(gt["timestamps_us"], dtype=np.int64)
+            if ts.shape[0] < n_render:
+                ts = np.linspace(int(ev.t.min()), int(ev.t.max()), n_render).astype(np.int64)
+            interval = max(1, int(ts[k] - ts[k - 1]))
+            t1 = int(ts[k - 1] + interval * s / sub_steps)
+            t0 = t1 - interval
+            ev_img = _event_window_image(ev, t0, t1)
+            rgb_stack = it.get("rgb_stack")
+            if rgb_stack is not None:
+                rgb_idx = min(rgb_stack.shape[0] - 1, k if s == sub_steps else k - 1)
+                left_arr = rgb_stack[rgb_idx]
+            else:
+                left_arr = _event_window_image(ev, int(ts[0]), t1)
+
+            h, w = ev_img.shape[:2]
+            panel_w = min(480, max(320, w * upscale))
+            panel_h = max(90, int(round(h * panel_w / max(1, w))))
+            rgb_pil = Image.fromarray(left_arr).resize((panel_w, panel_h), Image.BILINEAR)
+            ev_pil = Image.fromarray(ev_img).resize((panel_w, panel_h), Image.NEAREST)
+            row = Image.new("RGB", (2 * panel_w + 4, panel_h + label_h), (10, 10, 14))
+            row.paste(rgb_pil, (0, label_h))
+            row.paste(ev_pil, (panel_w + 4, label_h))
+            draw = ImageDraw.Draw(row)
+            ct = str(gt.get("cable_type", ""))
+            txt = (
+                f"{CABLE_DISPLAY_NAMES.get(ct, ct)} | {gt['subtype']} | "
+                f"v_veh={float(gt.get('vehicle_speed_kmh', 0.0)):.0f} km/h | "
+                f"t={(t1 - int(ts[0])) / 1000.0:.2f} ms"
+            )
+            draw.text((4, 2), txt, fill=(235, 235, 235))
+            rows.append(row)
+
+        W = max(r.width for r in rows)
+        H = sum(r.height for r in rows) + 2 * (len(rows) - 1)
+        canvas = Image.new("RGB", (W, H), (0, 0, 0))
+        y = 0
+        for r in rows:
+            canvas.paste(r, (0, y))
+            y += r.height + 2
+        gif_frames.append(canvas.convert("P", palette=Image.ADAPTIVE, colors=255))
+
+    out_gif.parent.mkdir(parents=True, exist_ok=True)
+    gif_frames[0].save(
+        out_gif,
+        save_all=True,
+        append_images=gif_frames[1:],
+        duration=frame_ms,
+        loop=0,
+        optimize=False,
+    )
+    print(f"[ok] Saved animated moving-vehicle preview -> {out_gif} ({len(gif_frames)} frames)")
+
+
+def generate_all_previews(preview_items: list[dict[str, Any]], output_dir: Path) -> dict[str, Path]:
+    """Create the 6-class grid, the 4-cable-type grid and the animated GIF."""
+    out: dict[str, Path] = {}
+    cls_items = select_class_preview_items(preview_items)
+    if cls_items:
+        p = output_dir / "evk3_blender_preview.png"
+        save_diagnostic_preview_grid(
+            cls_items, p, suptitle="EVK3 IMX636 | 6 Seilklassen | fahrendes Zugfahrzeug (~30 km/h)"
+        )
+        out["classes_png"] = p
+    cable_items = select_cable_preview_items(preview_items)
+    if cable_items:
+        p = output_dir / "evk3_cable_types_preview.png"
+        save_diagnostic_preview_grid(
+            cable_items, p, suptitle="EVK3 IMX636 | 4 Seilarten (Dyneema, Kernmantel, 3-Strang, Stahl)"
+        )
+        out["cables_png"] = p
+        g = output_dir / "evk3_moving_vehicle_preview.gif"
+        save_moving_vehicle_gif(cable_items, g)
+        if g.exists():
+            out["gif"] = g
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Batch execution (with Auto-Resume & Crash-Resilient Chunking)
+# --------------------------------------------------------------------------- #
+
+MANIFEST_FIELDNAMES: list[str] = [
+    "filepath",
+    "dat_filepath",
+    "gt_json",
+    "label",
+    "subtype",
+    "severity",
+    "split",
+    "source_zip",
+    "source_member",
+    "cable_type",
+    "mounting_mode",
+    "rope_speed_kmh",
+    "vehicle_speed_kmh",
+    "num_events",
+    "duration_us",
+    "event_rate_mev_s",
+    "t_enter_us",
+    "t_exit_us",
+    "rope_apparent_px",
+]
+
+
+def _to_portable_rel(path_str: str, output_dir: Path) -> str:
+    if not path_str:
+        return ""
+    try:
+        return Path(path_str).resolve().relative_to(output_dir.resolve()).as_posix()
+    except ValueError:
+        return Path(path_str).as_posix()
+
+
+def _build_manifest_row(
+    job: dict[str, Any],
+    gt_meta: dict[str, Any],
+    output_dir: Path,
+    primary_file: str,
+    dat_file: str,
+    gt_json_path: str,
+) -> dict[str, Any]:
+    return {
+        "filepath": _to_portable_rel(primary_file, output_dir),
+        "dat_filepath": _to_portable_rel(dat_file, output_dir),
+        "gt_json": _to_portable_rel(gt_json_path, output_dir),
+        "label": int(gt_meta["label"]),
+        "subtype": str(gt_meta["subtype"]),
+        "severity": str(gt_meta["severity"]),
+        "split": str(job["split"]),
+        "source_zip": f"blender_evk3_{job['split']}",
+        "source_member": f"seed_{job['seed']}_{gt_meta.get('cable_type', '')}_{gt_meta['subtype']}",
+        "cable_type": str(gt_meta.get("cable_type", "")),
+        "mounting_mode": str(gt_meta.get("mounting_mode", "")),
+        "rope_speed_kmh": float(gt_meta.get("rope_speed_kmh", 0.0)),
+        "vehicle_speed_kmh": float(gt_meta.get("vehicle_speed_kmh", 0.0)),
+        "num_events": int(gt_meta["num_events"]),
+        "duration_us": int(gt_meta["duration_us"]),
+        "event_rate_mev_s": float(gt_meta["event_rate_mev_s"]),
+        "t_enter_us": int(gt_meta["t_enter_us"]),
+        "t_exit_us": int(gt_meta["t_exit_us"]),
+        "rope_apparent_px": float(gt_meta["rope_apparent_px"]),
+    }
+
+
+def _write_manifest(manifest_path: Path, rows: list[dict[str, Any]]) -> None:
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(manifest_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=MANIFEST_FIELDNAMES)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(row)
+
+
+def _try_load_completed_job(
+    job: dict[str, Any],
+    output_dir: Path,
+    formats: list[str],
+) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
+    """If `.h5`/`.dat` and `*_gt.json` already exist on disk, resume without re-rendering."""
+    out_stem = Path(job["out_stem"])
+    final_gt = out_stem.parent / f"{out_stem.name}_gt.json"
+    if not final_gt.exists():
+        return None
+
+    fmt_set = {f.lower().lstrip(".") for f in formats}
+    h5_p = out_stem.with_suffix(".h5")
+    dat_p = out_stem.with_suffix(".dat")
+    if ("h5" in fmt_set or "hdf5" in fmt_set) and not h5_p.exists():
+        return None
+    if "dat" in fmt_set and not dat_p.exists():
+        return None
+
+    with open(final_gt, "r", encoding="utf-8") as f:
+        gt_meta = json.load(f)
+    if "num_events" not in gt_meta:
+        return None
+
+    primary = str(h5_p if h5_p.exists() else dat_p)
+    row = _build_manifest_row(
+        job=job,
+        gt_meta=gt_meta,
+        output_dir=output_dir,
+        primary_file=primary,
+        dat_file=str(dat_p) if dat_p.exists() else "",
+        gt_json_path=str(final_gt),
+    )
+    prev_item: dict[str, Any] | None = None
+    if job.get("keep_preview"):
+        ev = load_events(primary)
+        prev_item = {"mid_rgb": None, "rgb_stack": None, "events": ev, "gt_meta": gt_meta}
+    return row, prev_item
+
+
+def _is_exr_sequence_complete(job: dict[str, Any]) -> bool:
+    """Check whether Blender already wrote all EXR frames + temp GT JSON for `job`."""
+    gt_p = Path(job["gt_json_path"])
+    exr_d = Path(job["exr_dir"])
+    if not gt_p.exists() or not exr_d.exists():
+        return False
+    try:
+        with open(gt_p, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        expected = int(meta.get("num_frames", 0))
+        if expected < 2:
+            return False
+        exrs = [p for p in exr_d.glob("frame_*.exr") if p.stat().st_size > 2048]
+        return len(exrs) >= expected
+    except Exception:
+        return False
+
+
+def _run_blender_jobs_json(blender_exe: str, cfg: dict[str, Any], chunk: list[dict[str, Any]]) -> None:
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".json", prefix="evk3_blender_jobs_", delete=False, encoding="utf-8"
+    ) as tf:
+        json.dump({"cfg": cfg, "jobs": chunk}, tf)
+        jobs_json_path = Path(tf.name)
+    try:
+        cmd = build_blender_command(blender_exe, jobs_json_path)
+        subprocess.run(cmd, check=True)
+    finally:
+        if jobs_json_path.exists():
+            jobs_json_path.unlink()
+
+
+def _convert_completed_job(
+    job: dict[str, Any],
+    cfg: dict[str, Any],
+    output_dir: Path,
+    formats: list[str],
+    cleanup_exr: bool,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    rng = np.random.default_rng(int(job["seed"]) + 900_000)
+    imx_params = sample_imx636_params(cfg, rng)
+    stack_npy = (
+        output_dir / "_tmp_exr" / f"{job['split']}_{job['clip_name']}_rgb_stack.npy"
+        if job.get("keep_preview")
+        else None
+    )
+    conv = convert_exr_sequence_to_events(
+        exr_dir=job["exr_dir"],
+        gt_json_path=job["gt_json_path"],
+        out_stem=job["out_stem"],
+        params=imx_params,
+        formats=formats,
+        cleanup_exr=cleanup_exr,
+        rng=rng,
+        save_rgb_stack_npy=stack_npy,
+    )
+    gt_meta = conv["gt_meta"]
+    primary_file = conv["exported_paths"].get("h5") or next(iter(conv["exported_paths"].values()))
+    row = _build_manifest_row(
+        job=job,
+        gt_meta=gt_meta,
+        output_dir=output_dir,
+        primary_file=primary_file,
+        dat_file=conv["exported_paths"].get("dat", ""),
+        gt_json_path=conv["gt_json_path"],
+    )
+    prev_item: dict[str, Any] | None = None
+    if stack_npy is not None and stack_npy.exists():
+        stack = np.load(stack_npy)
+        prev_item = {
+            "mid_rgb": stack[stack.shape[0] // 2],
+            "rgb_stack": stack,
+            "events": conv["events"],
+            "gt_meta": gt_meta,
+        }
+        stack_npy.unlink()
+    return row, prev_item
 
 
 def run_batch(
@@ -334,11 +791,13 @@ def run_batch(
     num_frames: int | None = None,
     taa_samples: int | None = None,
     mounting_mode: str | None = None,
-    chunk_size: int = 6,
+    cable_type: str | None = None,
+    chunk_size: int = 3,
     blender_bin: str | None = None,
     keep_exr: bool = False,
+    overwrite: bool = False,
 ) -> Path:
-    """Execute end-to-end Blender 4.x rendering + IMX636 event conversion + manifest creation."""
+    """Execute end-to-end Blender 4.x/5.x rendering + IMX636 conversion with auto-resume & OOM recovery."""
     with open(config_path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
 
@@ -358,135 +817,138 @@ def run_batch(
         num_frames=num_frames,
         taa_samples=taa_samples,
         mounting_mode=mounting_mode,
+        cable_type=cable_type,
     )
 
     formats = list(cfg["export"].get("formats", ["h5", "dat"]))
     cleanup_exr = (not keep_exr) and bool(cfg["render"].get("cleanup_exr", True))
+    manifest_path = output_dir / "manifest.csv"
+
+    # Cap persistent Blender session length on high-FPS / high-res runs to avoid GPU readback OOM
+    eff_scale = float(render_scale if render_scale is not None else cfg["render"].get("resolution_percentage", 100))
+    high_load = (num_frames is None or int(num_frames) >= 40) and eff_scale >= 50.0
+    eff_chunk = max(1, min(int(chunk_size), 2 if high_load else int(chunk_size)))
 
     print(
         f"Starting EVK3 IMX636 Blender batch: {len(jobs)} clip(s) | "
-        f"formats={formats} | blender={blender_exe}"
+        f"chunk_size={eff_chunk} | formats={formats} | blender={blender_exe}"
     )
 
-    manifest_rows: list[dict[str, Any]] = []
+    rows_by_idx: dict[int, dict[str, Any]] = {}
     preview_items: list[dict[str, Any]] = []
+    todo_render: list[dict[str, Any]] = []
 
-    for start_i in range(0, len(jobs), max(1, chunk_size)):
-        chunk = jobs[start_i : start_i + max(1, chunk_size)]
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", prefix="evk3_blender_jobs_", delete=False, encoding="utf-8"
-        ) as tf:
-            json.dump({"cfg": cfg, "jobs": chunk}, tf)
-            jobs_json_path = Path(tf.name)
+    for job in jobs:
+        j_idx = int(job["job_index"])
+        if not overwrite:
+            done = _try_load_completed_job(job, output_dir, formats)
+            if done is not None:
+                row, prev = done
+                rows_by_idx[j_idx] = row
+                if prev is not None:
+                    preview_items.append(prev)
+                continue
+            if _is_exr_sequence_complete(job):
+                print(f"[resume] Converting already-rendered EXRs for {job['split']}/{job['clip_name']}...")
+                row, prev = _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+                rows_by_idx[j_idx] = row
+                if prev is not None:
+                    preview_items.append(prev)
+                continue
+        todo_render.append(job)
 
+    if rows_by_idx:
+        print(f"[resume] Recovered {len(rows_by_idx)}/{len(jobs)} completed clip(s); {len(todo_render)} remaining.")
+        _write_manifest(manifest_path, [rows_by_idx[k] for k in sorted(rows_by_idx)])
+
+    for start_i in range(0, len(todo_render), eff_chunk):
+        chunk = todo_render[start_i : start_i + eff_chunk]
         try:
-            cmd = build_blender_command(blender_exe, jobs_json_path)
-            subprocess.run(cmd, check=True)
-        finally:
-            if jobs_json_path.exists():
-                jobs_json_path.unlink()
+            _run_blender_jobs_json(blender_exe, cfg, chunk)
+        except subprocess.CalledProcessError as exc:
+            print(
+                f"[warn] Blender exited with code {exc.returncode} during chunk; "
+                f"saving finished clips and retrying remaining clip(s) individually..."
+            )
+            still_needed: list[dict[str, Any]] = []
+            for job in chunk:
+                j_idx = int(job["job_index"])
+                if _is_exr_sequence_complete(job):
+                    row, prev = _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+                    rows_by_idx[j_idx] = row
+                    if prev is not None:
+                        preview_items.append(prev)
+                else:
+                    still_needed.append(job)
+
+            for job in still_needed:
+                j_idx = int(job["job_index"])
+                for attempt in (1, 2):
+                    try:
+                        _run_blender_jobs_json(blender_exe, cfg, [job])
+                        break
+                    except subprocess.CalledProcessError:
+                        if _is_exr_sequence_complete(job):
+                            break
+                        if attempt == 2:
+                            raise
+                        print(f"[retry] Resuming partial EXR frames of {job['clip_name']} in fresh Blender process...")
+                row, prev = _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+                rows_by_idx[j_idx] = row
+                if prev is not None:
+                    preview_items.append(prev)
+            _write_manifest(manifest_path, [rows_by_idx[k] for k in sorted(rows_by_idx)])
+            continue
 
         for job in chunk:
-            rng = np.random.default_rng(int(job["seed"]) + 900_000)
-            imx_params = sample_imx636_params(cfg, rng)
-            mid_npy = (
-                output_dir / "_tmp_exr" / f"{job['clip_name']}_mid_rgb.npy"
-                if job.get("keep_preview")
-                else None
-            )
+            j_idx = int(job["job_index"])
+            row, prev = _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+            rows_by_idx[j_idx] = row
+            if prev is not None:
+                preview_items.append(prev)
 
-            conv = convert_exr_sequence_to_events(
-                exr_dir=job["exr_dir"],
-                gt_json_path=job["gt_json_path"],
-                out_stem=job["out_stem"],
-                params=imx_params,
-                formats=formats,
-                cleanup_exr=cleanup_exr,
-                rng=rng,
-                save_mid_rgb_npy=mid_npy,
-            )
-            gt_meta = conv["gt_meta"]
-            primary_file = conv["exported_paths"].get("h5") or next(iter(conv["exported_paths"].values()))
-
-            manifest_rows.append(
-                {
-                    "filepath": primary_file,
-                    "dat_filepath": conv["exported_paths"].get("dat", ""),
-                    "gt_json": conv["gt_json_path"],
-                    "label": int(gt_meta["label"]),
-                    "subtype": str(gt_meta["subtype"]),
-                    "severity": str(gt_meta["severity"]),
-                    "split": str(job["split"]),
-                    "source_zip": f"blender_evk3_{job['split']}",
-                    "source_member": f"seed_{job['seed']}_{gt_meta['subtype']}",
-                    "num_events": int(gt_meta["num_events"]),
-                    "duration_us": int(gt_meta["duration_us"]),
-                    "event_rate_mev_s": float(gt_meta["event_rate_mev_s"]),
-                    "t_enter_us": int(gt_meta["t_enter_us"]),
-                    "t_exit_us": int(gt_meta["t_exit_us"]),
-                    "rope_apparent_px": float(gt_meta["rope_apparent_px"]),
-                }
-            )
-
-            if mid_npy is not None and mid_npy.exists():
-                preview_items.append(
-                    {
-                        "mid_rgb": np.load(mid_npy),
-                        "events": conv["events"],
-                        "gt_meta": gt_meta,
-                    }
-                )
-                mid_npy.unlink()
+        _write_manifest(manifest_path, [rows_by_idx[k] for k in sorted(rows_by_idx)])
 
     if cleanup_exr:
         shutil.rmtree(output_dir / "_tmp_exr", ignore_errors=True)
 
-    manifest_path = output_dir / "manifest.csv"
-    fieldnames = [
-        "filepath",
-        "dat_filepath",
-        "gt_json",
-        "label",
-        "subtype",
-        "severity",
-        "split",
-        "source_zip",
-        "source_member",
-        "num_events",
-        "duration_us",
-        "event_rate_mev_s",
-        "t_enter_us",
-        "t_exit_us",
-        "rope_apparent_px",
-    ]
-    with open(manifest_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        for row in manifest_rows:
-            writer.writerow(row)
+    manifest_rows = [rows_by_idx[k] for k in sorted(rows_by_idx)]
+    _write_manifest(manifest_path, manifest_rows)
 
     print(f"[ok] Wrote EVK3 Blender manifest: {manifest_path} ({len(manifest_rows)} clips)")
-    save_diagnostic_preview_grid(preview_items, output_dir / "evk3_blender_preview.png")
+    generate_all_previews(preview_items, output_dir)
     return manifest_path
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run Prophesee EVK3 IMX636 Blender 4.x dataset simulation.")
+    parser = argparse.ArgumentParser(description="Run Prophesee EVK3 IMX636 Blender 4.x/5.x dataset simulation.")
     parser.add_argument("--config", type=str, default=str(THIS_DIR / "sim_config.yaml"))
     parser.add_argument("--output-dir", type=str, default=None)
     parser.add_argument("--num-clips", type=int, default=None, help="Total clips across train/val/test")
     parser.add_argument(
         "--prototype",
         action="store_true",
-        help="Render 6-clip showcase (1 clip per class across all 6 classes)",
+        help="Render 12-clip moving-vehicle showcase (all 6 classes x all 4 cable types, balanced splits)",
     )
-    parser.add_argument("--render-scale", type=float, default=None, help="Resolution % override (e.g. 25)")
+    parser.add_argument("--render-scale", type=float, default=None, help="Resolution %% override (e.g. 25, 50, 100)")
     parser.add_argument("--num-frames", type=int, default=None, help="Override frame count per clip")
     parser.add_argument("--taa-samples", type=int, default=None, help="Override EEVEE TAA samples")
-    parser.add_argument("--mounting-mode", type=str, default=None, help="static | vehicle_no_payout | vehicle_active | mixed")
-    parser.add_argument("--chunk-size", type=int, default=6, help="Clips per persistent Blender session")
-    parser.add_argument("--blender-bin", type=str, default=None, help="Explicit path to Blender 4.x executable")
+    parser.add_argument(
+        "--mounting-mode",
+        type=str,
+        default=None,
+        help="vehicle_moving | vehicle_active | vehicle_no_payout | static | mixed",
+    )
+    parser.add_argument(
+        "--cable-type",
+        type=str,
+        default=None,
+        help=f"Force a single cable construction: {' | '.join(ALL_CABLE_TYPES)} (default: stratified mix)",
+    )
+    parser.add_argument("--chunk-size", type=int, default=3, help="Clips per persistent Blender session")
+    parser.add_argument("--blender-bin", type=str, default=None, help="Explicit path to Blender executable")
     parser.add_argument("--keep-exr", action="store_true", help="Keep intermediate OpenEXR sequences")
+    parser.add_argument("--overwrite", action="store_true", help="Re-render even if clips already exist on disk")
     args = parser.parse_args()
 
     run_batch(
@@ -498,9 +960,11 @@ def main() -> None:
         num_frames=args.num_frames,
         taa_samples=args.taa_samples,
         mounting_mode=args.mounting_mode,
+        cable_type=args.cable_type,
         chunk_size=args.chunk_size,
         blender_bin=args.blender_bin,
         keep_exr=args.keep_exr,
+        overwrite=args.overwrite,
     )
 
 

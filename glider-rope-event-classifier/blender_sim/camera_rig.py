@@ -1,4 +1,4 @@
-"""Prophesee EVK3 (IMX636 720P-CD-CS-MOUNT) optical camera rig & 30 km/h tow kinematics."""
+"""Prophesee EVK3 (IMX636 720P-CD-CS-MOUNT) optical camera rig & 6-DoF moving-vehicle kinematics."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import numpy as np
 
 @dataclass
 class OpticsAndKinematicsSpec:
-    """Exact IMX636 sensor geometry, CS-mount optics, sub-pixel sampling, and tow kinematics."""
+    """Exact IMX636 sensor geometry, CS-mount optics, sub-pixel sampling, and 6-DoF tow kinematics."""
 
     # Sensor & resolution
     sensor_width_mm: float          # 6.2208 mm full IMX636 (or ROI width * 4.86 µm)
@@ -27,15 +27,17 @@ class OpticsAndKinematicsSpec:
     distance_m: float               # 0.50 m - 1.00 m
     focus_distance_m: float
 
-    # Viewing & rope pose
-    mounting_mode: str              # "static", "vehicle_no_payout", "vehicle_active"
+    # Viewing & cable pose
+    mounting_mode: str              # "vehicle_active", "vehicle_no_payout", "static"
     camera_pitch_deg: float         # <0 downward meadow, ~0 horizon, >0 sky
     camera_roll_deg: float
-    climb_angle_deg: float          # 5° - 38° rope angle toward climbing glider
+    climb_angle_deg: float          # 5° - 38° cable angle toward climbing glider
 
-    # Rope & vehicle motion (~30 km/h = 8.333 m/s)
+    # Cable & moving tow-vehicle motion (~30 km/h = 8.333 m/s)
     rope_speed_m_s: float
-    motion_sign: float              # +1.0 or -1.0 along rope axis
+    motion_sign: float              # +1.0 or -1.0 along cable axis
+    surge_freq_hz: float            # Elastic tow-line tension surge [Hz]
+    surge_amp_m: float
     flutter_freq_hz: float
     flutter_amp_m: float
     flutter_phase_rad: float
@@ -47,6 +49,9 @@ class OpticsAndKinematicsSpec:
     turf_amp_m: float
     engine_freq_hz: float
     engine_amp_m: float
+    pitch_vib_rad: float
+    yaw_vib_rad: float
+    roll_vib_rad: float
 
     # Sub-pixel microsecond frame schedule
     clip_duration_us: int
@@ -75,7 +80,7 @@ def sample_optics_and_kinematics(
 ) -> OpticsAndKinematicsSpec:
     """
     Sample physically consistent Prophesee EVK3 IMX636 optical parameters and
-    compute anti-aliased microsecond frame timing (`<= max_pixel_step_per_frame`).
+    6-DoF moving-vehicle / stationary kinematics with anti-aliased temporal sampling.
     """
     scfg = cfg["sensor"]
     ocfg = cfg["optics"]
@@ -89,7 +94,6 @@ def sample_optics_and_kinematics(
     if roi_enabled:
         base_w = int(roi_cfg["width"])
         base_h = int(roi_cfg["height"])
-        # Hardware I_ROI crops pixels without changing 4.86 µm pixel pitch
         sensor_w_mm = base_w * pitch_um * 1e-3
         sensor_h_mm = base_h * pitch_um * 1e-3
     else:
@@ -107,7 +111,6 @@ def sample_optics_and_kinematics(
     render_w = max(32, int(round(base_w * scale / 2.0)) * 2)
     render_h = max(24, int(round(base_h * scale / 2.0)) * 2)
 
-    # Pair distance & lens realistically: 16 mm optimal at 50-78 cm, 25 mm optimal at 70-100 cm
     focal_choices = [float(f) for f in ocfg["focal_length_mm_choices"]]
     focal_mm = float(focal_choices[int(rng.integers(0, len(focal_choices)))])
     d_min, d_max = float(ocfg["distance_m_range"][0]), float(ocfg["distance_m_range"][1])
@@ -122,34 +125,59 @@ def sample_optics_and_kinematics(
     focus_err = float(rng.normal(0.0, float(ocfg.get("focus_error_m_std", 0.006))))
     focus_dist_m = max(0.25, dist_m + focus_err)
 
-    mode_cfg = str(mounting_override if mounting_override is not None else kcfg.get("mounting_mode", "static"))
-    if mode_cfg == "mixed":
-        modes = ["static", "vehicle_no_payout", "vehicle_active"]
-        mounting_mode = modes[int(rng.choice(3, p=[0.55, 0.25, 0.20]))]
+    mode_cfg = str(
+        mounting_override
+        if mounting_override is not None
+        else kcfg.get("mounting_mode", "vehicle_moving")
+    )
+    if mode_cfg == "vehicle_moving":
+        mounting_mode = "vehicle_active" if rng.random() < 0.60 else "vehicle_no_payout"
+    elif mode_cfg == "mixed":
+        modes = ["vehicle_active", "vehicle_no_payout", "static"]
+        mounting_mode = modes[int(rng.choice(3, p=[0.40, 0.30, 0.30]))]
     else:
         mounting_mode = mode_cfg
 
-    speed_kmh = float(rng.uniform(*kcfg["rope_speed_kmh_range"]))
-    rope_speed_m_s = (
-        float(rng.uniform(0.15, 0.55))
-        if mounting_mode == "vehicle_no_payout"
-        else (speed_kmh / 3.6)
-    )
+    if mounting_mode == "static":
+        speed_kmh = float(rng.uniform(*kcfg["rope_speed_kmh_range"]))
+        rope_speed_m_s = speed_kmh / 3.6
+        vehicle_speed_m_s = 0.0
+    elif mounting_mode == "vehicle_no_payout":
+        # Fixed tow hitch on moving car: low steady slip + elastic surge + flutter
+        rope_speed_m_s = float(rng.uniform(0.35, 1.10))
+        veh_kmh = float(rng.uniform(*kcfg.get("vehicle_speed_kmh_range", [25.0, 38.0])))
+        vehicle_speed_m_s = veh_kmh / 3.6
+    else:
+        # vehicle_active: moving car/winch vehicle + active cable payout through guide
+        payout_kmh = float(rng.uniform(*kcfg.get("vehicle_active_payout_kmh_range", [14.0, 32.0])))
+        rope_speed_m_s = payout_kmh / 3.6
+        veh_kmh = float(rng.uniform(*kcfg.get("vehicle_speed_kmh_range", [25.0, 38.0])))
+        vehicle_speed_m_s = veh_kmh / 3.6
+
     bidir_p = float(kcfg.get("bidirectional_prob", 0.5))
     motion_sign = -1.0 if rng.random() < bidir_p else 1.0
 
-    veh_kmh = float(rng.uniform(*kcfg.get("vehicle_speed_kmh_range", [25.0, 35.0])))
-    vehicle_speed_m_s = 0.0 if mounting_mode == "static" else (veh_kmh / 3.6)
+    surge_freq = float(rng.uniform(*kcfg.get("vehicle_surge_freq_hz_range", [3.0, 8.5])))
+    surge_amp = (
+        0.0
+        if mounting_mode == "static"
+        else float(rng.uniform(*kcfg.get("vehicle_surge_amp_mm_range", [5.0, 20.0]))) * 1e-3
+    )
 
-    # Compute sub-pixel temporal step dt_us so fast edges move <= max_pixel_step_per_frame
+    pitch_vib_rad = math.radians(float(rng.uniform(*kcfg.get("vehicle_pitch_vib_deg_range", [0.08, 0.36]))))
+    yaw_vib_rad = math.radians(float(rng.uniform(*kcfg.get("vehicle_yaw_vib_deg_range", [0.05, 0.24]))))
+    roll_vib_rad = math.radians(float(rng.uniform(*kcfg.get("vehicle_roll_vib_deg_range", [0.08, 0.32]))))
+
+    # Sub-pixel step calculation accounting for both cable motion AND moving-vehicle meadow parallax
     fov_x_m = dist_m * (sensor_w_mm / focal_mm)
     m_per_px = fov_x_m / max(1, render_w)
-    dominant_speed_m_s = max(rope_speed_m_s, vehicle_speed_m_s * 0.35, 1.0)
-    px_per_s = dominant_speed_m_s / max(m_per_px, 1e-6)
+    rope_px_s = rope_speed_m_s / max(m_per_px, 1e-6)
+    bg_m_per_px = (2.2 * (sensor_w_mm / focal_mm)) / max(1, render_w)
+    bg_px_s = vehicle_speed_m_s / max(bg_m_per_px, 1e-6)
+    px_per_s = max(rope_px_s, bg_px_s, 50.0)
 
     max_px_step = float(tcfg.get("max_pixel_step_per_frame", 0.85))
-    ideal_dt_s = max_px_step / max(px_per_s, 1.0)
-    ideal_dt_us = max(15, int(round(ideal_dt_s * 1e6)))
+    ideal_dt_us = max(15, int(round((max_px_step / px_per_s) * 1e6)))
 
     dur_ms = float(rng.uniform(*tcfg["clip_duration_ms_range"]))
     clip_dur_us = int(round(dur_ms * 1000.0))
@@ -182,16 +210,21 @@ def sample_optics_and_kinematics(
         climb_angle_deg=float(rng.uniform(*kcfg["climb_angle_deg_range"])),
         rope_speed_m_s=rope_speed_m_s,
         motion_sign=motion_sign,
+        surge_freq_hz=surge_freq,
+        surge_amp_m=surge_amp,
         flutter_freq_hz=float(rng.uniform(*kcfg["flutter_freq_hz_range"])),
         flutter_amp_m=float(rng.uniform(*kcfg["flutter_amp_mm_range"])) * 1e-3,
         flutter_phase_rad=float(rng.uniform(0.0, 2.0 * math.pi)),
         axial_spin_rad_s=math.radians(float(rng.uniform(*kcfg["axial_spin_deg_per_s_range"]))),
         initial_spin_rad=float(rng.uniform(0.0, 2.0 * math.pi)),
         vehicle_speed_m_s=vehicle_speed_m_s,
-        turf_freq_hz=float(rng.uniform(*kcfg.get("vehicle_turf_freq_hz_range", [2.5, 14.0]))),
-        turf_amp_m=float(rng.uniform(*kcfg.get("vehicle_turf_amp_mm_range", [2.0, 10.0]))) * 1e-3,
-        engine_freq_hz=float(rng.uniform(*kcfg.get("vehicle_engine_freq_hz_range", [28.0, 75.0]))),
-        engine_amp_m=float(rng.uniform(*kcfg.get("vehicle_engine_amp_mm_range", [0.15, 0.75]))) * 1e-3,
+        turf_freq_hz=float(rng.uniform(*kcfg.get("vehicle_turf_freq_hz_range", [2.5, 13.5]))),
+        turf_amp_m=float(rng.uniform(*kcfg.get("vehicle_turf_amp_mm_range", [3.0, 12.0]))) * 1e-3,
+        engine_freq_hz=float(rng.uniform(*kcfg.get("vehicle_engine_freq_hz_range", [28.0, 78.0]))),
+        engine_amp_m=float(rng.uniform(*kcfg.get("vehicle_engine_amp_mm_range", [0.20, 0.85]))) * 1e-3,
+        pitch_vib_rad=pitch_vib_rad,
+        yaw_vib_rad=yaw_vib_rad,
+        roll_vib_rad=roll_vib_rad,
         clip_duration_us=clip_dur_us,
         dt_us=dt_us,
         num_frames=num_frames,
@@ -202,10 +235,7 @@ def compute_camera_vectors(
     spec: OpticsAndKinematicsSpec,
     rope_focus_pt: tuple[float, float, float] = (0.0, 0.0, 1.15),
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    """
-    Compute `(camera_location, view_direction)` so `rope_focus_pt` lies on the optical axis
-    at exact Euclidean distance `spec.distance_m` for any `camera_pitch_deg`.
-    """
+    """Compute `(camera_location, view_direction)` at exact Euclidean distance `spec.distance_m`."""
     pitch_rad = math.radians(spec.camera_pitch_deg)
     view_dir = (0.0, math.cos(pitch_rad), math.sin(pitch_rad))
     cam_loc = (
@@ -221,10 +251,7 @@ def build_evk3_camera_and_rope_rig(
     spec: OpticsAndKinematicsSpec,
     rope_focus_pt: tuple[float, float, float] = (0.0, 0.0, 1.15),
 ) -> dict[str, Any]:
-    """
-    Create the Prophesee EVK3 (IMX636 CS-mount) camera object with physical Depth-of-Field
-    and the parent Empty rig for the synthetic glider rope.
-    """
+    """Create the Prophesee EVK3 (IMX636 CS-mount) camera with DoF and the cable rig."""
     import bpy
     from mathutils import Euler, Vector
 
@@ -239,7 +266,6 @@ def build_evk3_camera_and_rope_rig(
     cam_data.clip_start = 0.05
     cam_data.clip_end = 120.0
 
-    # Optical Depth-of-Field (sharp focus on 5 mm rope, bokeh blur on distant grass)
     cam_data.dof.use_dof = True
     cam_data.dof.focus_distance = spec.focus_distance_m
     cam_data.dof.aperture_fstop = spec.f_stop
@@ -255,7 +281,6 @@ def build_evk3_camera_and_rope_rig(
     cam_obj.rotation_mode = "QUATERNION"
     cam_obj.rotation_quaternion = base_quat @ roll_quat
 
-    # Rope parent rig oriented along climbing tow trajectory (local +X climbs at climb_angle_deg)
     rope_rig = bpy.data.objects.new("WinchRopeRig", None)
     bpy.context.collection.objects.link(rope_rig)
     rope_rig.location = Vector(rope_focus_pt)
@@ -281,8 +306,8 @@ def update_kinematics_at_time(
     wind_speed_m_s: float,
 ) -> None:
     """
-    Update exact 3D poses of rope, camera, meadow, grass wind sway, and shadow gobo
-    at microsecond timestamp `t_us` (`0 .. spec.clip_duration_us`).
+    Update exact 6-DoF poses of cable, moving tow-vehicle camera, rushing meadow,
+    grass wind sway, and shadow gobo at microsecond timestamp `t_us`.
     """
     from mathutils import Euler, Vector
 
@@ -291,13 +316,11 @@ def update_kinematics_at_time(
     dt_from_mid = t_s - t_mid_s
 
     climb_rad = math.radians(spec.climb_angle_deg)
-    # Unit rope axis in world space (climbs across X-Z plane)
     u_rope = Vector((math.cos(climb_rad), 0.0, math.sin(climb_rad)))
-    # Transverse flutter normal in image plane perpendicular to rope
     u_flutter = Vector((-math.sin(climb_rad), 0.15, math.cos(climb_rad))).normalized()
 
-    # Axial travel centered so `defect_center_s_m` crosses `rope_focus_pt` at `t_mid_s`
-    axial_shift = spec.motion_sign * spec.rope_speed_m_s * dt_from_mid - defect_center_s_m
+    surge_offset = spec.surge_amp_m * math.sin(2.0 * math.pi * spec.surge_freq_hz * t_s + 0.35)
+    axial_shift = spec.motion_sign * (spec.rope_speed_m_s * dt_from_mid + surge_offset) - defect_center_s_m
     flutter_offset = spec.flutter_amp_m * math.sin(
         2.0 * math.pi * spec.flutter_freq_hz * t_s + spec.flutter_phase_rad
     )
@@ -305,38 +328,45 @@ def update_kinematics_at_time(
 
     rope_rig = rig["rope_rig"]
     rope_rig.location = rig["rope_focus_pt"] + axial_shift * u_rope + flutter_offset * u_flutter
-    # Rotate around world Y by -climb_rad (lifts +X upward by +climb_rad), then spin around local X
     q_climb = Euler((0.0, -climb_rad, 0.0), "XYZ").to_quaternion()
     q_spin = Euler((spin_angle, 0.0, 0.0), "XYZ").to_quaternion()
     rope_rig.rotation_mode = "QUATERNION"
     rope_rig.rotation_quaternion = q_climb @ q_spin
 
-    # Camera & meadow motion in vehicle-mounted modes vs stationary mode
     cam_obj = rig["cam_obj"]
     env_root = env.get("env_root")
     if spec.mounting_mode != "static":
-        # Tow vehicle drives at ~30 km/h -> meadow rushes past in -X while vehicle vibrates in 6-DoF
+        # Tow car drives at ~30 km/h across meadow (lateral X + slight forward Y optical flow)
         if env_root is not None:
-            env_root.location = Vector((-spec.vehicle_speed_m_s * dt_from_mid, 0.0, 0.0))
-        bump_z = spec.turf_amp_m * math.sin(2.0 * math.pi * spec.turf_freq_hz * t_s + 0.6)
-        eng_z = spec.engine_amp_m * math.sin(2.0 * math.pi * spec.engine_freq_hz * t_s)
-        eng_x = 0.6 * spec.engine_amp_m * math.cos(2.0 * math.pi * spec.engine_freq_hz * 1.13 * t_s)
-        pitch_vib = 0.0025 * math.sin(2.0 * math.pi * spec.turf_freq_hz * 0.9 * t_s)
-        cam_obj.location = rig["cam_base_loc"] + Vector((eng_x, 0.0, bump_z + eng_z))
-        cam_obj.rotation_quaternion = rig["cam_base_quat"] @ Euler((pitch_vib, 0.0, 0.0), "XYZ").to_quaternion()
+            veh_dx = -spec.motion_sign * spec.vehicle_speed_m_s * dt_from_mid
+            veh_dy = -0.18 * spec.vehicle_speed_m_s * dt_from_mid
+            env_root.location = Vector((veh_dx, veh_dy, 0.0))
+
+        # 6-DoF vehicle suspension bounce over grass turf + engine vibration
+        w_turf = 2.0 * math.pi * spec.turf_freq_hz
+        w_eng = 2.0 * math.pi * spec.engine_freq_hz
+        bump_z = spec.turf_amp_m * math.sin(w_turf * t_s + 0.6)
+        bump_x = 0.35 * spec.turf_amp_m * math.cos(0.83 * w_turf * t_s + 1.1)
+        eng_z = spec.engine_amp_m * math.sin(w_eng * t_s)
+        eng_x = 0.65 * spec.engine_amp_m * math.cos(1.17 * w_eng * t_s)
+
+        d_pitch = spec.pitch_vib_rad * math.sin(w_turf * 1.15 * t_s + 0.2) + 0.25 * spec.pitch_vib_rad * math.sin(w_eng * t_s)
+        d_yaw = spec.yaw_vib_rad * math.cos(w_turf * 0.92 * t_s + 0.9)
+        d_roll = spec.roll_vib_rad * math.sin(w_turf * 1.31 * t_s + 1.7)
+
+        cam_obj.location = rig["cam_base_loc"] + Vector((bump_x + eng_x, 0.0, bump_z + eng_z))
+        cam_obj.rotation_quaternion = rig["cam_base_quat"] @ Euler((d_pitch, d_roll, d_yaw), "XYZ").to_quaternion()
     else:
         if env_root is not None:
             env_root.location = Vector((0.0, 0.0, 0.0))
         cam_obj.location = rig["cam_base_loc"]
         cam_obj.rotation_quaternion = rig["cam_base_quat"]
 
-    # Subtle natural wind sway on 3D grass tufts
     grass_obj = env.get("grass_obj")
     if grass_obj is not None:
         sway_rad = 0.008 * wind_speed_m_s * math.sin(2.0 * math.pi * 1.8 * t_s)
         grass_obj.rotation_euler = (0.0, sway_rad, 0.0)
 
-    # Optional moving cloud/vehicle shadow gobo sweeping across the rope
     gobo = env.get("shadow_gobo_obj")
     if gobo is not None:
         sun_dir = Vector(env["sun_dir"])

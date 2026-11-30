@@ -1,0 +1,77 @@
+seed: 42
+
+paths:
+  normal_zip: "C:/Users/jehop/Downloads/normal.zip"
+  mendeley_dir: "C:/Users/jehop/.gemini/antigravity/scratch/glider-rope-event-classifier/data/raw_mendeley"
+  synthetic_dir: "data/synthetic_events_high_fps"
+  real_dir: "data/real_events"
+  outputs_dir: "outputs/high_fps_diverse"
+
+sensor:
+  width: 192
+  height: 144
+
+motion:
+  # 120 frames / 40 ms = 3,000 FPS (dt = 333 us per frame, <0.4 px/frame shift)
+  num_frames: 120
+  duration_ms: 40.0
+  target_rope_frac_range: [0.45, 0.82]
+  shift_sensor_px_range: [18.0, 48.0]
+  vertical_jitter_px: 14.0
+  rotation_deg: 8.0
+  brightness_jitter: 0.35
+  contrast_jitter: 0.35
+  bg_noise_std: 8.0
+
+dvs:
+  pos_thres_range: [0.12, 0.32]
+  neg_thres_range: [0.12, 0.32]
+  sigma_thres: 0.04
+  lin_log_threshold: 20.0
+  cutoff_hz_range: [0.0, 300.0]
+  refractory_us: 80
+  shot_noise_rate_hz_range: [0.1, 6.0]
+  leak_rate_hz_range: [0.02, 0.8]
+
+representation:
+  mode: "voxel_plus_hist"
+  num_bins: 5
+  cec_window_events: 16000
+  cec_stride_events: 8000
+
+dataset:
+  max_samples_per_class: 1200
+  include_extra: false
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+  guard_gap: 5
+  num_workers: 6
+
+model:
+  arch: "snn"
+  snn_steps: 6
+  snn_v_threshold: 1.0
+  snn_init_tau: 2.0
+  snn_atan_alpha: 2.0
+  snn_tet_weight: 0.5
+  snn_binary_input: false
+
+pretrain:
+  epochs: 22
+  batch_size: 24
+  lr: 0.002
+  weight_decay: 0.0001
+  label_smoothing: 0.05
+  min_recall_target: 0.95
+  dropout: 0.25
+  width_mult: 1.0
+
+finetune:
+  freeze_epochs: 5
+  unfreeze_epochs: 15
+  head_lr: 0.001
+  backbone_lr: 0.0001
+  batch_size: 16
+  weight_decay: 0.0001
+  min_recall_target: 0.95

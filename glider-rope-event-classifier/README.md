@@ -22,14 +22,14 @@ Das System arbeitet zweistufig:
 ```text
 glider-rope-event-classifier/
 ├── blender_sim/
-│   ├── sim_config.yaml                # Prophesee EVK3 (IMX636) Optik-, 30-km/h-Kinematik- & Bias-Konfiguration
-│   ├── rope_builder.py                # Prozedurales 3D-12-Strang-Dyneema-Geflecht + PBR-Anisotropie/Schmutz
-│   ├── defect_generator.py            # Alle 6 Klassen (intact, splice_ok, fray_chafing, cut_strand, core_out, necking_melt)
-│   ├── meadow_world.py                # Nishita-Sonnenlicht, 50x50m-Flugplatzwiese, 3D-Gras & Horizont
-│   ├── camera_rig.py                  # EVK3 CS-Mount-Kamera (6,2208x3,4992 mm, 4,86 µm), DoF & Kinematik
+│   ├── sim_config.yaml                # Prophesee EVK3 (IMX636) Optik-, Zugfahrzeug-30-km/h-Kinematik- & 4-Kabelarten-Konfig
+│   ├── rope_builder.py                # 4 prozedurale 3D-Seilarten (Dyneema 12-Braid, Kernmantel, 3-Strang PP, 6-Litz Stahlseil)
+│   ├── defect_generator.py            # Alle 6 Klassen angepasst auf Polymer & Stahl (inkl. Fleischhaken & Korbbildung)
+│   ├── meadow_world.py                # Nishita-Sonnenlicht, bewegte 50x50m-Flugplatzwiese (Optical Flow), 3D-Gras & Horizont
+│   ├── camera_rig.py                  # EVK3 CS-Mount-Kamera (6,2208x3,4992 mm, 4,86 µm), DoF & 6-DoF-Fahrzeugkinematik
 │   ├── render_clip.py                 # Headless Blender-4.x-Renderer (Linear OpenEXR HDR + 3D->2D BBox GT)
 │   ├── exr_to_prophesee.py            # Linear-EXR -> IMX636 Events (.h5 & Prophesee .dat) + Trail/ERC + Cleanup
-│   └── run_batch.py                   # Batch-Orchestrierung mit leckagefreien Seed-Splits & Diagnose-Grid
+│   └── run_batch.py                   # Batch-Orchestrierung (stratifiziert über 4 Kabelarten x 6 Klassen) & Previews (PNG/GIF)
 ├── configs/
 │   └── default.yaml                   # Zentrale Konfiguration (model.arch: "snn", DVS-Physik, Training)
 ├── data/
@@ -41,8 +41,16 @@ glider-rope-event-classifier/
 ├── outputs/
 │   ├── checkpoints/                   # snn_pretrained_best.pt, snn_finetuned_demo_best.pt (+ CNN-Baselines)
 │   └── visualizations/                # Spike-Aktivität, Grad-CAM, Lernkurven, Stream-Timeline
+├── docs/
+│   ├── SCRIPTS_GUIDE.md               # Ausführliche Anleitung & CLI-Referenz zu allen Skripten
+│   ├── blender_prophesee_evk3_imx636_plan.md
+│   └── CONVERSATION_HANDOFF.md
 ├── scripts/
+│   ├── show_imx636_feed.py            # Prophesee IMX636 Live-Kamera-Feed & Multi-Format-Recorder (.h5, .dat, .raw, .npz, .csv)
+│   ├── preview_events_video.py        # Rendert GIF-/MP4-Video-Previews aus Event-Dateien (.h5, .dat, .npz, .csv, .raw) & Manifesten
+│   ├── export_event_stream_demo.py    # Erzeugt 3x4-Storyboard, 3D-Event-Wolke, animiertes GIF & SNN-Demo-Streams
 │   └── create_dummy_real_dataset.py   # Erzeugt domänenverschobenes Testset & 1,1s-Windenstream
+├── viewer.py                          # Shortcut-Entrypoint für scripts/show_imx636_feed.py
 ├── src/
 │   ├── config.py                      # YAML-Konfigurationslader
 │   ├── data_acquisition.py            # Mendeley-Download & leckagefreie Block-Splits mit Guard-Gap
@@ -113,7 +121,32 @@ Im Aalborg-Datensatz (`by9wy6fxsr` v2) sind `Strand Coreout`-Aufnahmen im Rohbil
 
 ---
 
-## Pipeline ausführen
+## Pipeline & Skripte ausführen
+
+> [!NOTE]
+> Eine **vollständige Referenz aller Skripte, CLI-Parameter und Workflows** befindet sich in **[`docs/SCRIPTS_GUIDE.md`](docs/SCRIPTS_GUIDE.md)**.
+
+### 0. Prophesee IMX636 Live-Kamera-Feed & Multi-Format-Aufnahme (`scripts/show_imx636_feed.py`)
+Zeigt den Live-Feed einer angeschlossenen **Prophesee IMX636 Event-Kamera** (1280×720) über OpenEB / Metavision SDK an und ermöglicht die Live-Aufnahme im **`.h5`-Format** (kompatibel mit der gesamten Trainings- und Inferenz-Pipeline) sowie simultan in **`.dat`**, **`.raw`**, **`.npz`** und **`.csv`**. Die Pfade zur lokalen OpenEB-Kompilierung werden vom Skript automatisch gesetzt.
+
+- **Tastatursteuerung im Kamerafenster:**
+  - `R` oder `LEERTASTE`: Aufnahme interaktiv starten / stoppen (mit rotem `REC`-Overlay, Laufzeit & Event-Zähler)
+  - `Q` oder `ESC`: Beenden (laufende Aufnahme wird sauber gespeichert)
+
+```powershell
+# 1. Interaktiver Live-Feed (Taste 'R' im Fenster startet/stoppt .h5-Aufnahme nach data/recordings/)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py
+
+# 2. Gleichzeitig als .h5, Prophesee .dat und Hardware-.raw aufnehmen
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --formats h5 dat raw
+
+# 3. Direkt beim Start 10 Sekunden lang in eine Zieldatei aufnehmen und danach automatisch schließen
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py `
+  --record data/recordings/seil_aufnahme_01.h5 --duration 10 --exit-after-record
+
+# 4. Aufgenommene .h5/.dat-Datei als GIF- oder MP4-Video rendern
+python scripts/preview_events_video.py --input data/recordings/seil_aufnahme_01.h5 --out outputs/seil_aufnahme_01.gif
+```
 
 ### 1. Unit-, Physik-, Blender- & SNN-Tests
 ```powershell
@@ -127,11 +160,14 @@ python -m src.generate_dataset
 ```
 
 ### 3. Blender 4.x Prophesee EVK3 (IMX636) 3D-Simulation (`blender_sim/`)
-Erzeugt physikalisch kalibrierte 3D-Tageslicht-Wiesen-Aufnahmen (12-Strang-Dyneema-Geflecht bei `~30 km/h`, Linear-OpenEXR HDR ohne Motion Blur via `BLENDER_EEVEE_NEXT`, 3D→2D-Ground-Truth-Bounding-Boxes `*_gt.json`, `.h5` & Prophesee `.dat`):
+Erzeugt physikalisch kalibrierte 3D-Tageslicht-Wiesen-Aufnahmen mit **fahrendem Zugfahrzeug (`~30 km/h`, 6-DoF-Wiesenfederung, Motorvibration, Seil-Surge & Wiesen-Optical-Flow)** sowie **4 prozeduralen Seilarten** (`dyneema_braid_12`, `kernmantle_sheathed`, `twisted_3strand`, `steel_wire_6strand`) als Linear-OpenEXR HDR ohne Motion Blur via `BLENDER_EEVEE_NEXT`, inkl. 3D→2D-Ground-Truth-Bounding-Boxes (`*_gt.json`), `.h5`, Prophesee `.dat` und visuellen Previews (`evk3_blender_preview.png`, `evk3_cable_types_preview.png`, `evk3_moving_vehicle_preview.gif`):
 
 ```powershell
-# Schneller 6-Klassen-Prototyp (intact, splice_ok, fray_chafing, cut_strand, core_out, necking_melt)
-python -m blender_sim.run_batch --prototype --render-scale 25 --num-frames 12 --taa-samples 4
+# 12-Clip-Showcase (alle 6 Klassen x alle 4 Kabelarten, fahrendes Zugfahrzeug, train/val/test)
+python -m blender_sim.run_batch --prototype --render-scale 25 --num-frames 6 --taa-samples 2
+
+# Gezielt eine Kabelart oder statische Montage erzwingen
+python -m blender_sim.run_batch --num-clips 40 --cable-type steel_wire_6strand --mounting-mode vehicle_active
 
 # Vollständiger EVK3-Datensatz (z. B. 2.400 Clips mit strikten Train/Val/Test-Seed-Splits)
 python -m blender_sim.run_batch --num-clips 2400
@@ -140,11 +176,23 @@ python -m blender_sim.run_batch --num-clips 2400
 python -m src.train_pretrain --arch snn --manifest data/blender_evk3_events/manifest.csv
 ```
 
-### 4. SNN-Pretraining (lokal auf CPU oder automatisch auf GPU / Google Colab)
+### 4. Training & Modellvergleich (Klassische Event-NNs & SNN)
+Neben dem neuromorphen `SpikingEventRopeNet` (`--arch snn`) unterstützt die gesamte Pipeline (`train_pretrain`, `train_finetune`, `evaluate`, `infer_stream`) alle in der Event-Kamera-Praxis gängigen klassischen Architekturen auf denselben `.h5`/`.dat`-Datensätzen:
+
+- `--arch cnn` (**`EventRopeNet`**): Leichtgewichtiges Depthwise-Separable Residual + SE 2D-CNN (Voxel-Grid / Event-Frame / Time-Surface)
+- `--arch resnet` (**`EventResNet`**): Klassisches ResNet-2D-Event-CNN (Standard-Baseline aus EST / Prophesee-Benchmarks)
+- `--arch convgru` (**`RecurrentEventNet`**): 2D-CNN-Encoder + **ConvGRU** zeitliches Gedächtnis auf `(T, 2, H, W)` Event-Slices (Prophesee RED / E2VID-Paradigma)
+- `--arch vit` (**`EventViTNet`**): Hybrider **Event Vision Transformer** (Conv-Stem + Multi-Head Self-Attention, RVT-inspiriert)
+- `--arch snn` (**`SpikingEventRopeNet`**): Neuromorphes PLIF-Spiking-Neural-Network
+
 ```powershell
-python -m src.train_pretrain --arch snn
+# Einzelnes Modell trainieren (optional mit --rep-mode voxel_plus_hist | voxel_grid | event_frame | time_surface)
+python -m src.train_pretrain --arch convgru --manifest data/blender_evk3_events/manifest.csv
+python -m src.train_pretrain --arch vit --rep-mode time_surface --manifest data/blender_evk3_events/manifest.csv
+
+# Alle klassischen Event-NNs + SNN direkt auf demselben Datensatz vergleichen
+python -m src.benchmark_models --manifest data/blender_evk3_events/manifest.csv --archs cnn resnet convgru vit snn
 ```
-*(Optional als Vergleich: `python -m src.train_pretrain --arch cnn`)*
 
 ### 5. Evaluierung (inkl. Sparsity, SOPs, Spiking Grad-CAM & Spike-Diagnostik) & Stream-Inferenz
 ```powershell

@@ -2,8 +2,12 @@
 
 Diese Anleitung dokumentiert die vollständig getestete Windows-Installation von **Prophesee OpenEB 5.2.0** für das Projekt **MugguDEV/NeuromorphicAI** (Option 1: Ausführung direkt aus dem `build`-Ordner, ohne Test-Suite `-DBUILD_TESTING=OFF`, mit Python-3.10-Bindings und CPU-PyTorch).
 
+> [!TIP]
+> **Vollautomatische 1-Befehl-Installation (auf jedem Windows-10/11-PC):**  
+> Statt die Schritte unten manuell auszuführen, reicht nach dem Klonen der Aufruf von [`scripts/setup_openeb_windows.bat`](../scripts/setup_openeb_windows.bat) (oder per PowerShell `powershell -ExecutionPolicy Bypass -File .\scripts\setup_openeb_windows.ps1`, optional `-InstallUsbDrivers`). Das Skript erkennt oder installiert alle Tools automatisch, legt bei Umlauten/Leerzeichen im Pfad selbstständig eine reine ASCII-NTFS-Junction an und erstellt am Ende den fertigen Starter `openeb_shell.cmd`.
+
 > [!IMPORTANT]
-> **Kein Umlaut im Repository-Pfad:** Klone dieses Repository in einen reinen ASCII-Pfad ohne Umlaute (z. B. `D:\NeuromorphicAI` oder `D:\tmpRepo`). Der von `vcpkg` gebaute Protobuf-Compiler (`protoc.exe` 3.21.12) scheitert auf Windows bei Pfaden mit Umlauten (z. B. `Fächer`).
+> **Manueller Build – kein Umlaut im Pfad:** Beim manuellen Ausführen der CMake-Befehle unten sollte das Repository in einem reinen ASCII-Pfad ohne Umlaute liegen (z. B. `D:\NeuromorphicAI`), da `protoc.exe` 3.21.12 sonst bei Pfaden wie `Fächer` scheitert.
 
 ---
 

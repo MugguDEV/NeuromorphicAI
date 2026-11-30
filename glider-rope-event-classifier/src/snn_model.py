@@ -10,7 +10,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from src.model import EventRopeNet
+from src.model import EventResNet, EventRopeNet, EventViTNet, RecurrentEventNet
 from src.representations import get_num_channels
 
 
@@ -330,8 +330,24 @@ def tet_loss(
     return (1.0 - tet_weight) * mean_loss + tet_weight * step_losses
 
 
+SUPPORTED_ARCHS: tuple[str, ...] = ("cnn", "resnet", "convgru", "vit", "snn")
+
+
+def get_arch_prefix(arch: str) -> str:
+    """Filename prefix for checkpoints/visualizations (keeps legacy '' for `cnn`)."""
+    a = str(arch).lower()
+    return "" if a == "cnn" else f"{a}_"
+
+
 def build_model(cfg: dict[str, Any], in_channels: int | None = None) -> nn.Module:
-    """Instantiate either SpikingEventRopeNet (`arch == 'snn'`) or EventRopeNet (`arch == 'cnn'`)."""
+    """
+    Instantiate any supported event-camera neural architecture:
+      - `cnn`:     EventRopeNet (Depthwise-Separable Residual + SE 2D CNN)
+      - `resnet`:  EventResNet (Classic ResNet-style 2D Event-CNN)
+      - `convgru`: RecurrentEventNet (CNN Encoder + 2D ConvGRU, RED/E2VID style)
+      - `vit`:     EventViTNet (Hybrid Event Vision Transformer, RVT style)
+      - `snn`:     SpikingEventRopeNet (Neuromorphic PLIF Spiking Neural Network)
+    """
     model_cfg = cfg.get("model", {})
     arch = str(model_cfg.get("arch", "snn")).lower()
     pre_cfg = cfg.get("pretrain", {})
@@ -350,14 +366,43 @@ def build_model(cfg: dict[str, Any], in_channels: int | None = None) -> nn.Modul
             atan_alpha=float(model_cfg.get("snn_atan_alpha", 2.0)),
         )
 
+    if arch == "convgru":
+        ch = int(in_channels if in_channels is not None else 2)
+        return RecurrentEventNet(
+            in_channels=ch,
+            num_classes=2,
+            width_mult=width_mult,
+            dropout=dropout,
+        )
+
     rep_cfg = cfg["representation"]
     ch = int(in_channels if in_channels is not None else get_num_channels(rep_cfg["mode"], rep_cfg["num_bins"]))
-    return EventRopeNet(
-        in_channels=ch,
-        num_classes=2,
-        width_mult=width_mult,
-        dropout=dropout,
-    )
+
+    if arch == "cnn":
+        return EventRopeNet(
+            in_channels=ch,
+            num_classes=2,
+            width_mult=width_mult,
+            dropout=dropout,
+        )
+    if arch == "resnet":
+        return EventResNet(
+            in_channels=ch,
+            num_classes=2,
+            width_mult=width_mult,
+            dropout=dropout,
+        )
+    if arch == "vit":
+        return EventViTNet(
+            in_channels=ch,
+            num_classes=2,
+            width_mult=width_mult,
+            dropout=dropout,
+            num_layers=int(model_cfg.get("vit_layers", 2)),
+            num_heads=int(model_cfg.get("vit_heads", 4)),
+        )
+
+    raise ValueError(f"Unknown model arch '{arch}'. Expected one of {SUPPORTED_ARCHS}.")
 
 
 def compute_model_loss(
