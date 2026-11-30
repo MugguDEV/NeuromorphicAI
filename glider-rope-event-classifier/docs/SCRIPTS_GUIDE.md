@@ -86,7 +86,11 @@ Während der Anzeige können **beide Kameras zeitsynchronisiert** aufgenommen we
 | `--rgb-container` | `mp4` | Container-Format für das RGB-Video (`mp4` oder `avi`). |
 | `--panel-width` | `640` | Anzeigebreite pro Kamera-Panel in der Dual-Side-by-Side-Ansicht (im Modus `EVENT`/`RGB` wird die volle Fensterbreite genutzt). |
 | `--start-view` | `dual` | Start-Ansichtsmodus bei angeschlossener RGB-Kamera (`dual`, `event` oder `rgb`; im Fenster umschaltbar per `E` oder `V`). |
-| `--h5-compression` | `lzf` | Asynchrone HDF5-Kompression: `lzf` (Standard, extrem schnell für verzögerungsfreie Echtzeitaufnahme), `gzip` (kompakter) oder `none` (unkomprimiert). |
+| `--h5-compression` | `gzip` | Asynchrone HDF5-Kompression: `gzip` (Standard, ~3,3× kleiner im Compact-Layout), `lzf` (schneller) oder `none` (unkomprimiert). |
+| `--h5-layout` | `compact` | HDF5-Speicherlayout: `compact` (Standard: spaltenweise `uint32/uint16/uint8` + `shuffle`, ~3,7 B/Event statt ~12 B/Event, voll kompatibel mit `load_events_h5`) oder `v2e` (klassisches `(N,4)` `int64`). |
+| `--pixel-refractory-us` | `0` (aus) | Software-Refraktärfilter pro Pixel beim Speichern in µs (z. B. `2000` = 2 ms halbiert redundante Pixel-Events). |
+| `--spatial-bin` | `1` (aus) | Räumliches Downscaling beim Speichern (`1` = `1280×720`, `2` = `640×360`, `4` = `320×180`). |
+| `--low-storage` | `False` | Speicherspar-Preset (aktiviert `compact` + `gzip` + `2000 us` Refraktärfilter + `2 M/s` Hardware-ERC + Anti-Flicker `100 Hz` + Trail-Filter `10000 us` → **~6×–18× kleinere Aufnahmen**). |
 | `--max-event-rate` | `-1` (Auto) | Hardware-Event-Rate-Controller (ERC) direkt auf dem IMX636 in Events/s (`-1` = aktiviert bei USB 2.0 automatisch `5.000.000` Events/s gegen `InvalidVectBase`-Paketverluste; `0` = aus). |
 | `--antiflicker` | `off` | Hardware-Anti-Flicker-Filter gegen 50/60-Hz-Raumlichtflackern (`100` für Europa, `120` für USA). |
 | `--trail-filter-us` | `0` (aus) | Optionaler Hardware-Trail-Filter (`STC_CUT_TRAIL`) in Mikrosekunden (z. B. `10000` gegen Hintergrundrauschen). |
@@ -115,6 +119,12 @@ Während der Anzeige können **beide Kameras zeitsynchronisiert** aufgenommen we
 
 # 6. Mit Anti-Flicker (50 Hz Raumlicht) & Trail-Filter (weniger Events auf USB 2.0)
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --antiflicker 100 --trail-filter-us 10000
+
+# 7. Speicherspar-Modus (~6x-18x kleinere Dateien statt ~1,5 GB für 50 s)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --low-storage
+
+# 8. Alternativ: Extrem kompaktes natives Prophesee .raw (~2 Bytes/Event, direkt über OpenEB Hardware)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --formats raw
 ```
 
 > [!NOTE]

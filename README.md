@@ -32,7 +32,8 @@ Das Skript [`scripts/setup_openeb_windows.ps1`](scripts/setup_openeb_windows.ps1
 #    Taste 'E' = nur Event-Kamera/Dual umschalten, 'V' = Ansicht wechseln, 'R'/LEERTASTE = Aufnahme)
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py
 
-# 2. Gleichzeitig in mehreren Event-Formaten (.h5, .dat, .raw) + parallelem RGB-Video (_rgb.mp4) aufnehmen
+# 2. Speicherspar-Modus (6x-18x kleinere .h5-Dateien) oder natives Prophesee .raw (~2 B/Event)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py --low-storage
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" glider-rope-event-classifier/scripts/show_imx636_feed.py --formats h5 dat raw
 
 # 3. Nur Event-Kamera (ohne RGB-Kamera) direkt 10 Sekunden aufnehmen und danach beenden
