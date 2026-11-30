@@ -1,23 +1,43 @@
-"""Live-Anzeige & Multi-Format-Aufnahme (.h5, .dat, .raw, .npz, .csv) für Prophesee IMX636 (OpenEB / Metavision SDK).
+"""Live-Anzeige & parallele Dual-Kamera-Aufnahme (Prophesee IMX636 Event-Kamera + USB RGB-Kamera).
+
+Zeigt den Live-Feed der Event-basierten Kamera (IMX636 über OpenEB) sowie parallel eine
+angeschlossene USB-RGB-Kamera (z. B. UGREEN Camera) nebeneinander an und nimmt beide Streams
+zeitsynchronisiert auf:
+  - Event-Kamera : .h5 (Standard), optional zusätzlich .dat, .npz, .csv, .raw
+  - RGB-Kamera   : <name>_rgb.mp4 (bzw. .avi) + <name>_rgb_timestamps.csv
+  - Sync-Metadaten: <name>_sync.json (gemeinsamer Startzeitpunkt, Offsets, Frame- & Event-Counts)
 
 Beispiele:
-  # 1. Nur Live-Feed anzeigen (im Fenster Taste 'r' drücken, um Aufnahme interaktiv zu starten/stoppen):
-  & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py
+  # 1. Angeschlossene RGB-Kameras auflisten:
+  & "C:\\tmp\\prophesee\\py3venv\\Scripts\\python.exe" scripts/show_imx636_feed.py --list-rgb-cameras
 
-  # 2. Direkt beim Start in eine HDF5-Datei (.h5) aufnehmen (für 5 Sekunden):
-  & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --record data/recordings/clip_01.h5 --duration 5
+  # 2. Dual-Live-Feed anzeigen (Taste 'R' oder LEERTASTE startet/stoppt parallele Aufnahme):
+  & "C:\\tmp\\prophesee\\py3venv\\Scripts\\python.exe" scripts/show_imx636_feed.py
 
-  # 3. Gleichzeitig in mehreren Formaten speichern (.h5, .dat, .npz, .csv, .raw):
-  & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --record data/recordings/test.h5 --formats h5 dat npz raw
+  # 3. Bestimmte RGB-Kamera (z. B. Index 1 oder Name) & mehrere Event-Formate wählen:
+  & "C:\\tmp\\prophesee\\py3venv\\Scripts\\python.exe" scripts/show_imx636_feed.py --rgb-camera UGREEN --formats h5 dat raw
+
+  # 4. Direkt 10 Sekunden Dual-Aufnahme starten und danach beenden:
+  & "C:\\tmp\\prophesee\\py3venv\\Scripts\\python.exe" scripts/show_imx636_feed.py --record data/recordings/clip_01.h5 --duration 10 --exit-after-record
+
+  # 5. Nur Event-Kamera ohne RGB-Kamera:
+  & "C:\\tmp\\prophesee\\py3venv\\Scripts\\python.exe" scripts/show_imx636_feed.py --rgb-camera none
 """
 
 from __future__ import annotations
 
 import argparse
-import os
-import sys
+from collections import deque
+import csv
 from datetime import datetime
+import json
+import os
 from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+import time
 from typing import Any
 
 import cv2
@@ -93,10 +113,328 @@ PALETTES = {
 }
 
 SUPPORTED_FORMATS = ("h5", "dat", "npz", "csv", "raw")
+BUILTIN_WEBCAM_KEYWORDS = (
+    "720p hd camera",
+    "integrated",
+    "internal",
+    "facetime",
+    "easycamera",
+    "ir camera",
+    "front camera",
+)
+
+
+def _list_dshow_video_devices() -> list[tuple[int, str]]:
+    """Listet verfügbare RGB-Kameras mit DirectShow/OpenCV-Index auf."""
+    devices: list[tuple[int, str]] = []
+    if os.name == "nt":
+        try:
+            proc = subprocess.run(
+                ["ffmpeg", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+            )
+            stderr = proc.stderr or ""
+            idx = 0
+            for line in stderr.splitlines():
+                match = re.search(r'"([^"]+)"\s+\(video\)', line)
+                if match:
+                    devices.append((idx, match.group(1)))
+                    idx += 1
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+            pass
+
+    if not devices:
+        backend = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
+        for idx in range(6):
+            cap = cv2.VideoCapture(idx, backend)
+            if cap.isOpened():
+                devices.append((idx, f"USB Camera #{idx}"))
+                cap.release()
+    return devices
+
+
+def _select_rgb_camera(selector: str) -> tuple[int, str] | None:
+    """Wählt eine RGB-Kamera per 'auto', Index oder Namens-Substring aus."""
+    norm = selector.strip().lower()
+    if norm in {"none", "off", "false", "disabled", ""}:
+        return None
+
+    devices = _list_dshow_video_devices()
+    if selector.strip().isdigit():
+        idx = int(selector.strip())
+        name = next((n for i, n in devices if i == idx), f"USB Camera #{idx}")
+        return idx, name
+
+    if norm == "auto":
+        if not devices:
+            return None
+        if len(devices) > 1:
+            for idx, name in devices:
+                low = name.lower()
+                if not any(kw in low for kw in BUILTIN_WEBCAM_KEYWORDS):
+                    return idx, name
+            return devices[-1]
+        return devices[0]
+
+    for idx, name in devices:
+        if norm in name.lower():
+            return idx, name
+
+    available = ", ".join(f"[{i}] {n}" for i, n in devices) if devices else "keine"
+    raise ValueError(f"RGB-Kamera '{selector}' nicht gefunden. Verfügbare Kameras: {available}")
+
+
+def _resize_letterbox(frame: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    """Skaliert ein Bild seitenverhältnistreu in (target_h, target_w) mit schwarzem Rand."""
+    fh, fw = frame.shape[:2]
+    if fw == target_w and fh == target_h:
+        return frame
+    scale = min(target_w / float(max(1, fw)), target_h / float(max(1, fh)))
+    new_w = max(1, int(round(fw * scale)))
+    new_h = max(1, int(round(fh * scale)))
+    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+    resized = cv2.resize(frame, (new_w, new_h), interpolation=interp)
+    if new_w == target_w and new_h == target_h:
+        return resized
+    canvas = np.zeros((target_h, target_w, 3), dtype=np.uint8)
+    x0 = (target_w - new_w) // 2
+    y0 = (target_h - new_h) // 2
+    canvas[y0 : y0 + new_h, x0 : x0 + new_w] = resized
+    return canvas
+
+
+class RGBCameraManager:
+    """Nicht-blockierender Thread-basierter USB-RGB-Kamera-Reader & Video-Recorder."""
+
+    def __init__(
+        self,
+        camera_index: int,
+        camera_name: str,
+        req_width: int = 1280,
+        req_height: int = 720,
+        req_fps: float = 30.0,
+    ) -> None:
+        self.camera_index = int(camera_index)
+        self.camera_name = camera_name
+        self.req_fps = float(req_fps)
+
+        backend = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
+        self._cap = cv2.VideoCapture(self.camera_index, backend)
+        if not self._cap.isOpened():
+            raise OSError(f"Konnte RGB-Kamera [{self.camera_index}] '{self.camera_name}' nicht öffnen!")
+
+        self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(req_width))
+        self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(req_height))
+        self._cap.set(cv2.CAP_PROP_FPS, float(req_fps))
+        self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+        self._frame_times: deque[int] = deque(maxlen=20)
+        first_frame: np.ndarray | None = None
+        for _ in range(5):
+            ret, fr = self._cap.read()
+            if ret and fr is not None:
+                self._frame_times.append(time.perf_counter_ns())
+                first_frame = fr
+
+        self._initial_measured_fps = 0.0
+        if len(self._frame_times) >= 2:
+            init_span = (self._frame_times[-1] - self._frame_times[0]) / 1e9
+            if init_span > 0.0:
+                self._initial_measured_fps = (len(self._frame_times) - 1) / init_span
+
+        if first_frame is not None:
+            self.height, self.width = int(first_frame.shape[0]), int(first_frame.shape[1])
+        else:
+            self.width = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or int(req_width)
+            self.height = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or int(req_height)
+
+        self._latest_frame: np.ndarray | None = first_frame
+        self._frame_lock = threading.Lock()
+        self._rec_lock = threading.Lock()
+        self._stop_event = threading.Event()
+
+        # Aufnahme-Zustand
+        self._writer: cv2.VideoWriter | None = None
+        self._ts_csv_file: Any = None
+        self._ts_csv_writer: Any = None
+        self._rec_video_path: Path | None = None
+        self._rec_ts_path: Path | None = None
+        self._rec_start_wall_ns: int = 0
+        self._rec_first_wall_ns: int | None = None
+        self._rec_last_wall_ns: int | None = None
+        self._rec_frame_count: int = 0
+        self._rec_writer_fps: float = self.req_fps
+
+        self._thread = threading.Thread(target=self._capture_loop, name="RGBCameraThread", daemon=True)
+        self._thread.start()
+
+    @property
+    def measured_fps(self) -> float:
+        with self._frame_lock:
+            if len(self._frame_times) < 2:
+                return 0.0
+            span_s = (self._frame_times[-1] - self._frame_times[0]) / 1e9
+            if span_s <= 0.0:
+                return 0.0
+            return (len(self._frame_times) - 1) / span_s
+
+    def _capture_loop(self) -> None:
+        while not self._stop_event.is_set():
+            ret, frame = self._cap.read()
+            if not ret or frame is None:
+                time.sleep(0.005)
+                continue
+
+            t_wall_ns = time.perf_counter_ns()
+            t_epoch = time.time()
+
+            with self._frame_lock:
+                self._frame_times.append(t_wall_ns)
+                self._latest_frame = frame
+
+            with self._rec_lock:
+                if self._writer is not None:
+                    out_fr = frame
+                    if frame.shape[1] != self.width or frame.shape[0] != self.height:
+                        out_fr = cv2.resize(frame, (self.width, self.height), interpolation=cv2.INTER_LINEAR)
+                    self._writer.write(out_fr)
+                    t_rel_us = max(0, (t_wall_ns - self._rec_start_wall_ns) // 1000)
+                    if self._ts_csv_writer is not None:
+                        self._ts_csv_writer.writerow(
+                            [self._rec_frame_count, int(t_rel_us), int(t_wall_ns), f"{t_epoch:.6f}"]
+                        )
+                    if self._rec_first_wall_ns is None:
+                        self._rec_first_wall_ns = t_wall_ns
+                    self._rec_last_wall_ns = t_wall_ns
+                    self._rec_frame_count += 1
+
+    def get_latest_frame(self) -> tuple[np.ndarray | None, float]:
+        with self._frame_lock:
+            frame = None if self._latest_frame is None else self._latest_frame.copy()
+            if len(self._frame_times) >= 2:
+                span_s = (self._frame_times[-1] - self._frame_times[0]) / 1e9
+                fps = (len(self._frame_times) - 1) / span_s if span_s > 0.0 else 0.0
+            else:
+                fps = 0.0
+        return frame, fps
+
+    def get_recording_frame_count(self) -> int:
+        with self._rec_lock:
+            return self._rec_frame_count
+
+    def start_recording(
+        self,
+        base_path: Path,
+        rec_start_wall_ns: int,
+        codec: str = "mp4v",
+        container: str = "mp4",
+    ) -> tuple[Path, Path]:
+        m_fps = self.measured_fps
+        if 2.0 <= m_fps <= 65.0:
+            writer_fps = round(m_fps, 3)
+        elif 2.0 <= self._initial_measured_fps <= 65.0:
+            writer_fps = round(self._initial_measured_fps, 3)
+        else:
+            writer_fps = self.req_fps
+
+        video_path = base_path.with_name(f"{base_path.name}_rgb.{container}")
+        ts_path = base_path.with_name(f"{base_path.name}_rgb_timestamps.csv")
+        video_path.parent.mkdir(parents=True, exist_ok=True)
+
+        fourcc = cv2.VideoWriter_fourcc(*codec)
+        writer = cv2.VideoWriter(str(video_path), fourcc, float(writer_fps), (self.width, self.height))
+        if not writer.isOpened():
+            writer.release()
+            video_path = base_path.with_name(f"{base_path.name}_rgb.avi")
+            writer = cv2.VideoWriter(
+                str(video_path),
+                cv2.VideoWriter_fourcc(*"MJPG"),
+                float(writer_fps),
+                (self.width, self.height),
+            )
+            if not writer.isOpened():
+                raise OSError(f"Konnte VideoWriter für RGB-Aufnahme '{video_path}' nicht öffnen!")
+
+        csv_file = open(ts_path, "w", newline="", encoding="utf-8")
+        csv_writer = csv.writer(csv_file)
+        csv_writer.writerow(["frame_idx", "t_rel_us", "t_wall_ns", "t_epoch_s"])
+
+        with self._rec_lock:
+            self._writer = writer
+            self._ts_csv_file = csv_file
+            self._ts_csv_writer = csv_writer
+            self._rec_video_path = video_path
+            self._rec_ts_path = ts_path
+            self._rec_start_wall_ns = int(rec_start_wall_ns)
+            self._rec_first_wall_ns = None
+            self._rec_last_wall_ns = None
+            self._rec_frame_count = 0
+            self._rec_writer_fps = float(writer_fps)
+
+        return video_path, ts_path
+
+    def stop_recording(self) -> dict[str, Any] | None:
+        with self._rec_lock:
+            if self._writer is None:
+                return None
+            writer = self._writer
+            csv_file = self._ts_csv_file
+            video_path = self._rec_video_path
+            ts_path = self._rec_ts_path
+            frame_count = self._rec_frame_count
+            writer_fps = self._rec_writer_fps
+            first_ns = self._rec_first_wall_ns
+            last_ns = self._rec_last_wall_ns
+            start_ns = self._rec_start_wall_ns
+
+            self._writer = None
+            self._ts_csv_file = None
+            self._ts_csv_writer = None
+            self._rec_video_path = None
+            self._rec_ts_path = None
+
+        writer.release()
+        if csv_file is not None:
+            csv_file.flush()
+            csv_file.close()
+
+        if first_ns is not None and last_ns is not None and frame_count > 1 and last_ns > first_ns:
+            actual_fps = (frame_count - 1) / ((last_ns - first_ns) / 1e9)
+        else:
+            actual_fps = writer_fps
+
+        first_offset_us = int((first_ns - start_ns) // 1000) if first_ns is not None else 0
+        return {
+            "camera_index": self.camera_index,
+            "camera_name": self.camera_name,
+            "width": self.width,
+            "height": self.height,
+            "video_path": str(video_path) if video_path else "",
+            "timestamps_path": str(ts_path) if ts_path else "",
+            "frame_count": int(frame_count),
+            "writer_fps": round(float(writer_fps), 3),
+            "actual_fps": round(float(actual_fps), 3),
+            "first_wall_ns": first_ns,
+            "last_wall_ns": last_ns,
+            "first_frame_offset_us": first_offset_us,
+        }
+
+    def close(self) -> None:
+        self.stop_recording()
+        self._stop_event.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None  # type: ignore[assignment]
 
 
 class StreamingH5Recorder:
-    """inkrementeller HDF5-Event-Recorder im v2e/Pipeline-Format (Dataset 'events' Nx4 [t_us, x, y, p])."""
+    """Inkrementeller HDF5-Event-Recorder im v2e/Pipeline-Format (Dataset 'events' Nx4 [t_us, x, y, p])."""
 
     def __init__(self, path: Path, width: int, height: int, compression: str | None = "gzip") -> None:
         self.path = Path(path)
@@ -136,7 +474,6 @@ class StreamingH5Recorder:
         if self.t_first is None:
             self.t_first = int(t[0])
         self.t_last = int(t[-1])
-        # Relativer Zeitstempel ab Aufnahmestart (0 µs)
         t_rel = t - self.t_first
 
         block = np.column_stack(
@@ -153,11 +490,15 @@ class StreamingH5Recorder:
         self._ds[old_n:new_n] = block
         self.total_events = new_n
 
-    def close(self) -> Path:
+    def close(self, extra_attrs: dict[str, Any] | None = None) -> Path:
         if self._file is not None:
             self._file.attrs["num_events"] = int(self.total_events)
             dur_us = int((self.t_last - self.t_first) if (self.t_first is not None and self.t_last is not None) else 0)
             self._file.attrs["duration_us"] = dur_us
+            if extra_attrs:
+                for k, v in extra_attrs.items():
+                    if isinstance(v, (int, float, str, bool, np.number)):
+                        self._file.attrs[str(k)] = v
             self._file.flush()
             self._file.close()
             self._file = None  # type: ignore[assignment]
@@ -174,8 +515,13 @@ class MultiFormatRecorder:
         width: int,
         height: int,
         raw_device: Any | None = None,
+        rec_start_wall_ns: int | None = None,
     ) -> None:
-        self.base_path = base_path.with_suffix("") if base_path.suffix.lower() in {".h5", ".hdf5", ".dat", ".npz", ".csv", ".raw"} else base_path
+        self.base_path = (
+            base_path.with_suffix("")
+            if base_path.suffix.lower() in {".h5", ".hdf5", ".dat", ".npz", ".csv", ".raw"}
+            else base_path
+        )
         self.base_path.parent.mkdir(parents=True, exist_ok=True)
         self.formats = [f.lower().lstrip(".") for f in formats]
         self.width = int(width)
@@ -183,23 +529,22 @@ class MultiFormatRecorder:
         self.raw_device = raw_device
         self.raw_active = False
 
+        self.rec_start_wall_ns = rec_start_wall_ns if rec_start_wall_ns is not None else time.perf_counter_ns()
+        self.first_event_wall_ns: int | None = None
         self.total_events = 0
         self.t_start_us: int | None = None
         self.t_last_us: int | None = None
 
-        # Streaming HDF5-Writer (falls h5/hdf5 gewünscht)
         self.h5_recorder: StreamingH5Recorder | None = None
         if "h5" in self.formats or "hdf5" in self.formats:
             self.h5_recorder = StreamingH5Recorder(self.base_path.with_suffix(".h5"), width=width, height=height)
 
-        # In-Memory Chunks für .dat / .npz / .csv
         self._need_memory_buffer = any(fmt in self.formats for fmt in ("dat", "npz", "csv"))
         self._chunks_x: list[np.ndarray] = []
         self._chunks_y: list[np.ndarray] = []
         self._chunks_t: list[np.ndarray] = []
         self._chunks_p: list[np.ndarray] = []
 
-        # Hardware-RAW-Stream loggen (falls Prophesee Live-Device & 'raw' angefordert)
         self.raw_path = self.base_path.with_suffix(".raw")
         if "raw" in self.formats and self.raw_device is not None:
             try:
@@ -216,9 +561,17 @@ class MultiFormatRecorder:
             return 0.0
         return max(0.0, (self.t_last_us - self.t_start_us) / 1_000_000.0)
 
+    @property
+    def event_start_offset_us(self) -> int:
+        if self.first_event_wall_ns is None:
+            return 0
+        return max(0, int((self.first_event_wall_ns - self.rec_start_wall_ns) // 1000))
+
     def record_chunk(self, evs: np.ndarray) -> None:
         if evs.size == 0:
             return
+        if self.first_event_wall_ns is None:
+            self.first_event_wall_ns = time.perf_counter_ns()
         t = evs["t"].astype(np.int64)
         if self.t_start_us is None:
             self.t_start_us = int(t[0])
@@ -234,7 +587,7 @@ class MultiFormatRecorder:
             self._chunks_y.append(evs["y"].astype(np.uint16).copy())
             self._chunks_p.append((evs["p"] > 0).astype(np.int8))
 
-    def finalize(self) -> list[Path]:
+    def finalize(self, h5_extra_attrs: dict[str, Any] | None = None) -> list[Path]:
         saved_files: list[Path] = []
 
         if self.raw_active and self.raw_device is not None:
@@ -248,7 +601,7 @@ class MultiFormatRecorder:
                 print(f"[WARN] Fehler beim Stoppen des .raw-Loggings: {exc}")
 
         if self.h5_recorder is not None:
-            saved_files.append(self.h5_recorder.close())
+            saved_files.append(self.h5_recorder.close(extra_attrs=h5_extra_attrs))
 
         if self._need_memory_buffer:
             if self._chunks_t:
@@ -311,7 +664,7 @@ def _resolve_formats(record_path: str | None, formats_arg: list[str] | None) -> 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="OpenEB Live-Feed & Multi-Format-Recorder (.h5, .dat, .raw, .npz, .csv) für Prophesee IMX636"
+        description="OpenEB Dual-Kamera Live-Feed & Synchronisierter Recorder (IMX636 Event + USB RGB)"
     )
     parser.add_argument(
         "-i",
@@ -335,7 +688,7 @@ def parse_args() -> argparse.Namespace:
         nargs="+",
         choices=list(SUPPORTED_FORMATS),
         default=None,
-        help="Gewünschte Aufnahmeformate: h5 dat npz csv raw (Standard: h5 bzw. Dateiendung von --record)",
+        help="Gewünschte Event-Aufnahmeformate: h5 dat npz csv raw (Standard: h5 bzw. Dateiendung von --record)",
     )
     parser.add_argument(
         "--duration",
@@ -358,13 +711,13 @@ def parse_args() -> argparse.Namespace:
         "--accumulation-time",
         type=int,
         default=20000,
-        help="Akkumulationszeit pro Frame in Mikrosekunden (Standard: 20000 = 20 ms)",
+        help="Akkumulationszeit pro Event-Frame in Mikrosekunden (Standard: 20000 = 20 ms)",
     )
     parser.add_argument(
         "--fps",
         type=float,
         default=50.0,
-        help="Anzeige-Bildwiederholrate in FPS (Standard: 50.0)",
+        help="Anzeige-Bildwiederholrate der Event-Kamera in FPS (Standard: 50.0)",
     )
     parser.add_argument(
         "--palette",
@@ -372,158 +725,421 @@ def parse_args() -> argparse.Namespace:
         default="dark",
         help="Farbpalette für ON/OFF-Events (Standard: dark)",
     )
+    parser.add_argument(
+        "--rgb-camera",
+        default="auto",
+        help="Parallele USB-RGB-Kamera: 'auto' (bevorzugt externe USB-Kamera), Index ('0','1'), Name (z.B. 'UGREEN') oder 'none'",
+    )
+    parser.add_argument(
+        "--list-rgb-cameras",
+        action="store_true",
+        help="Listet alle erkannten USB-/DirectShow-RGB-Kameras mit Index auf und beendet das Programm",
+    )
+    parser.add_argument(
+        "--rgb-width",
+        type=int,
+        default=1280,
+        help="Gewünschte Breite der RGB-Kamera (Standard: 1280)",
+    )
+    parser.add_argument(
+        "--rgb-height",
+        type=int,
+        default=720,
+        help="Gewünschte Höhe der RGB-Kamera (Standard: 720)",
+    )
+    parser.add_argument(
+        "--rgb-fps",
+        type=float,
+        default=30.0,
+        help="Gewünschte FPS der RGB-Kamera (Standard: 30.0)",
+    )
+    parser.add_argument(
+        "--rgb-codec",
+        default="mp4v",
+        help="FourCC-Video-Codec für die RGB-Aufnahme (Standard: mp4v)",
+    )
+    parser.add_argument(
+        "--rgb-container",
+        choices=("mp4", "avi"),
+        default="mp4",
+        help="Container-Format für die RGB-Aufnahme (Standard: mp4)",
+    )
+    parser.add_argument(
+        "--panel-width",
+        type=int,
+        default=640,
+        help="Anzeigebreite pro Kamera-Panel in der Dual-Ansicht (Standard: 640)",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+
+    if args.list_rgb_cameras:
+        devices = _list_dshow_video_devices()
+        if not devices:
+            print("Keine RGB-/USB-Kameras gefunden.")
+        else:
+            print("Verfügbare RGB-Kameras:")
+            for idx, name in devices:
+                print(f"  [{idx}] {name}")
+        return
+
     active_formats = _resolve_formats(args.record, args.formats)
     out_dir = Path(args.out_dir)
 
-    if args.input:
-        print(f"Öffne Event-Datei: {args.input} ...")
-    else:
-        print("Suche nach angeschlossener Prophesee Event-Kamera (z.B. IMX636)...")
-
-    # 1. Kamera / Event-Stream initialisieren
-    mv_iterator = EventsIterator(input_path=args.input, delta_t=args.delta_t)
-    height, width = mv_iterator.get_size()
-    raw_device = getattr(mv_iterator.reader, "device", None) if not args.input else None
-    print(f"Kamera / Stream bereit! Auflösung: {width}x{height}")
-
-    # 2. Frame-Generator konfigurieren
-    frame_gen = PeriodicFrameGenerationAlgorithm(
-        sensor_width=width,
-        sensor_height=height,
-        accumulation_time_us=args.accumulation_time,
-        fps=args.fps,
-        palette=PALETTES[args.palette],
-    )
-
-    recorder: MultiFormatRecorder | None = None
-    recording_index = 0
-
-    def start_recording(custom_path: Path | None = None) -> None:
-        nonlocal recorder, recording_index
-        if recorder is not None:
-            return
-        recording_index += 1
-        if custom_path is not None:
-            base_path = custom_path
-        else:
-            ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-            base_path = out_dir / f"imx636_{ts_str}_{recording_index:02d}"
-
-        recorder = MultiFormatRecorder(
-            base_path=base_path,
-            formats=active_formats,
-            width=width,
-            height=height,
-            raw_device=raw_device,
-        )
-        fmt_str = ", ".join(f".{f}" for f in active_formats)
-        print(f"\n[REC START] Aufnahme gestartet -> {recorder.base_path}.* (Formate: {fmt_str})")
-
-    def stop_recording() -> None:
-        nonlocal recorder
-        if recorder is None:
-            return
-        rec = recorder
-        recorder = None
-        print(f"\n[REC STOP] Speichere {rec.total_events:,} Events ({rec.duration_sec:.2f} s)...")
-        saved = rec.finalize()
-        for p in saved:
-            size_mb = p.stat().st_size / (1024 * 1024) if p.exists() else 0.0
-            print(f"  -> Gespeichert: {p} ({size_mb:.2f} MB)")
-
-    # Falls --record übergeben wurde, direkt beim Start aufnehmen
-    if args.record:
-        start_recording(Path(args.record))
-
-    # 3. Anzeigefenster erstellen
-    with MTWindow(
-        title=f"OpenEB - IMX636 Live Feed ({width}x{height})",
-        width=width,
-        height=height,
-        mode=BaseWindow.RenderMode.BGR,
-    ) as window:
-
-        def keyboard_cb(key, scancode, action, mods):
-            if action != UIAction.RELEASE:
-                return
-            if key == UIKeyEvent.KEY_ESCAPE or key == UIKeyEvent.KEY_Q:
-                window.set_close_flag()
-            elif key == UIKeyEvent.KEY_R or key == UIKeyEvent.KEY_SPACE:
-                if recorder is None:
-                    start_recording()
-                else:
-                    stop_recording()
-
-        window.set_keyboard_callback(keyboard_cb)
-
-        def on_cd_frame_cb(ts, cd_frame):
-            display_frame = cd_frame.copy()
-            if recorder is not None:
-                # Roter REC-Indikator + Event-Zähler oben links im Bild
-                cv2.circle(display_frame, (28, 30), 10, (0, 0, 255), -1)
-                fmt_badge = "+".join(f.upper() for f in active_formats)
-                status_text = (
-                    f"REC [{fmt_badge}]  {recorder.duration_sec:5.1f}s  |  "
-                    f"{recorder.total_events / 1e6:5.2f}M Events  (Taste 'R': Stop)"
-                )
-                cv2.putText(
-                    display_frame,
-                    status_text,
-                    (48, 37),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.65,
-                    (80, 80, 255),
-                    2,
-                    cv2.LINE_AA,
-                )
-            else:
-                cv2.putText(
-                    display_frame,
-                    "LIVE  |  Taste 'R' oder LEERTASTE: Aufnahme starten  |  'Q' / 'ESC': Beenden",
-                    (20, 34),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.58,
-                    (180, 220, 180),
-                    1,
-                    cv2.LINE_AA,
-                )
-            window.show_async(display_frame)
-
-        frame_gen.set_output_callback(on_cd_frame_cb)
-
-        print("--------------------------------------------------------------------------------")
-        print("Live-Feed gestartet!")
-        print("  [R] oder [LEERTASTE] : Aufnahme starten / stoppen")
-        print("  [Q] oder [ESC]       : Programm beenden")
-        print(f"  Aktive Formate       : {', '.join('.' + f for f in active_formats)}")
-        print(f"  Standard-Zielordner  : {out_dir}")
-        print("--------------------------------------------------------------------------------")
-
+    # 1. Parallele RGB-Kamera initialisieren (beim Datei-Playback mit 'auto' standardmäßig deaktiviert)
+    rgb_selector = "none" if (args.input and args.rgb_camera.strip().lower() == "auto") else args.rgb_camera
+    rgb_manager: RGBCameraManager | None = None
+    selected_rgb = _select_rgb_camera(rgb_selector)
+    if selected_rgb is not None:
+        rgb_idx, rgb_name = selected_rgb
         try:
-            # 4. Hauptschleife: Events lesen, anzeigen und ggf. mitschreiben
-            for evs in mv_iterator:
-                EventLoop.poll_and_dispatch()
+            rgb_manager = RGBCameraManager(
+                camera_index=rgb_idx,
+                camera_name=rgb_name,
+                req_width=args.rgb_width,
+                req_height=args.rgb_height,
+                req_fps=args.rgb_fps,
+            )
+            print(
+                f"RGB-Kamera bereit: [{rgb_idx}] {rgb_name} "
+                f"({rgb_manager.width}x{rgb_manager.height}, gemessen ~{rgb_manager.measured_fps:.1f} FPS)"
+            )
+        except Exception as exc:
+            print(f"[WARN] RGB-Kamera [{rgb_idx}] '{rgb_name}' konnte nicht gestartet werden ({exc}). Fahre nur mit Event-Kamera fort.")
+            rgb_manager = None
 
-                if recorder is not None and evs.size > 0:
-                    recorder.record_chunk(evs)
-                    if args.duration is not None and recorder.duration_sec >= args.duration:
-                        print(f"\nZiel-Aufnahmedauer ({args.duration:.1f} s) erreicht.")
-                        stop_recording()
-                        if args.exit_after_record:
-                            window.set_close_flag()
+    try:
+        # 2. Event-Kamera / Event-Stream initialisieren
+        if args.input:
+            print(f"Öffne Event-Datei: {args.input} ...")
+        else:
+            print("Suche nach angeschlossener Prophesee Event-Kamera (z.B. IMX636)...")
 
-                frame_gen.process_events(evs)
+        mv_iterator = EventsIterator(input_path=args.input, delta_t=args.delta_t)
+        height, width = mv_iterator.get_size()
+        raw_device = getattr(mv_iterator.reader, "device", None) if not args.input else None
+        print(f"Event-Kamera / Stream bereit! Auflösung: {width}x{height}")
 
-                if window.should_close():
-                    break
-        finally:
+        # 3. Frame-Generator konfigurieren
+        frame_gen = PeriodicFrameGenerationAlgorithm(
+            sensor_width=width,
+            sensor_height=height,
+            accumulation_time_us=args.accumulation_time,
+            fps=args.fps,
+            palette=PALETTES[args.palette],
+        )
+
+        recorder: MultiFormatRecorder | None = None
+        recording_index = 0
+        rec_start_wall_ns = 0
+        rec_start_iso = ""
+
+        def start_recording(custom_path: Path | None = None) -> None:
+            nonlocal recorder, recording_index, rec_start_wall_ns, rec_start_iso
             if recorder is not None:
-                stop_recording()
+                return
+            recording_index += 1
+            if custom_path is not None:
+                base_path = custom_path
+            else:
+                ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                base_path = out_dir / f"imx636_{ts_str}_{recording_index:02d}"
+
+            rec_start_wall_ns = time.perf_counter_ns()
+            rec_start_iso = datetime.now().isoformat(timespec="milliseconds")
+            recorder = MultiFormatRecorder(
+                base_path=base_path,
+                formats=active_formats,
+                width=width,
+                height=height,
+                raw_device=raw_device,
+                rec_start_wall_ns=rec_start_wall_ns,
+            )
+            rgb_info = ""
+            if rgb_manager is not None:
+                rgb_vid, _ = rgb_manager.start_recording(
+                    base_path=recorder.base_path,
+                    rec_start_wall_ns=rec_start_wall_ns,
+                    codec=args.rgb_codec,
+                    container=args.rgb_container,
+                )
+                rgb_info = f" + RGB ({rgb_vid.name})"
+            fmt_str = ", ".join(f".{f}" for f in active_formats)
+            print(f"\n[REC START] Aufnahme gestartet -> {recorder.base_path}.* (Event: {fmt_str}{rgb_info})")
+
+        def stop_recording() -> None:
+            nonlocal recorder
+            if recorder is None:
+                return
+            rec = recorder
+            recorder = None
+
+            rgb_meta = rgb_manager.stop_recording() if rgb_manager is not None else None
+            sync_path = rec.base_path.with_name(f"{rec.base_path.name}_sync.json")
+
+            h5_extra_attrs: dict[str, Any] = {
+                "recording_started_at": rec_start_iso,
+                "event_start_offset_us": rec.event_start_offset_us,
+            }
+            if rgb_meta is not None:
+                h5_extra_attrs.update(
+                    {
+                        "rgb_video_file": Path(rgb_meta["video_path"]).name,
+                        "rgb_timestamps_file": Path(rgb_meta["timestamps_path"]).name,
+                        "rgb_camera_name": str(rgb_meta["camera_name"]),
+                        "rgb_camera_index": int(rgb_meta["camera_index"]),
+                        "rgb_width": int(rgb_meta["width"]),
+                        "rgb_height": int(rgb_meta["height"]),
+                        "rgb_frame_count": int(rgb_meta["frame_count"]),
+                        "rgb_fps": float(rgb_meta["actual_fps"]),
+                        "sync_file": sync_path.name,
+                    }
+                )
+
+            print(f"\n[REC STOP] Speichere {rec.total_events:,} Events ({rec.duration_sec:.2f} s)...")
+            saved_event_files = rec.finalize(h5_extra_attrs=h5_extra_attrs)
+
+            saved_all = list(saved_event_files)
+            if rgb_meta is not None:
+                for key in ("video_path", "timestamps_path"):
+                    if rgb_meta.get(key):
+                        saved_all.append(Path(rgb_meta[key]))
+
+                sync_payload = {
+                    "created_at": rec_start_iso,
+                    "rec_start_wall_ns": rec_start_wall_ns,
+                    "event": {
+                        "sensor": "Prophesee IMX636",
+                        "width": width,
+                        "height": height,
+                        "num_events": rec.total_events,
+                        "duration_us": int(round(rec.duration_sec * 1_000_000)),
+                        "first_event_offset_us": rec.event_start_offset_us,
+                        "files": [Path(p).name for p in saved_event_files],
+                    },
+                    "rgb": {
+                        "camera_index": rgb_meta["camera_index"],
+                        "camera_name": rgb_meta["camera_name"],
+                        "width": rgb_meta["width"],
+                        "height": rgb_meta["height"],
+                        "frame_count": rgb_meta["frame_count"],
+                        "writer_fps": rgb_meta["writer_fps"],
+                        "actual_fps": rgb_meta["actual_fps"],
+                        "first_frame_offset_us": rgb_meta["first_frame_offset_us"],
+                        "video_file": Path(rgb_meta["video_path"]).name,
+                        "timestamps_file": Path(rgb_meta["timestamps_path"]).name,
+                    },
+                }
+                with open(sync_path, "w", encoding="utf-8") as f:
+                    json.dump(sync_payload, f, indent=2)
+                saved_all.append(sync_path)
+
+            for p in saved_all:
+                size_mb = p.stat().st_size / (1024 * 1024) if p.exists() else 0.0
+                print(f"  -> Gespeichert: {p} ({size_mb:.2f} MB)")
+
+        # Falls --record übergeben wurde, direkt beim Start aufnehmen
+        if args.record:
+            start_recording(Path(args.record))
+
+        # 4. Fenster-Layout bestimmen (Dual Side-by-Side vs. Event-Only)
+        dual_mode = rgb_manager is not None
+        if dual_mode:
+            panel_w = max(320, int(args.panel_width))
+            panel_h = max(240, int(round(panel_w * height / float(width))))
+            banner_h = 44
+            win_w = panel_w * 2
+            win_h = panel_h + banner_h
+            win_title = f"OpenEB Dual Feed - IMX636 ({width}x{height}) + {rgb_manager.camera_name}"
+        else:
+            panel_w = width
+            panel_h = height
+            banner_h = 0
+            win_w = width
+            win_h = height
+            win_title = f"OpenEB - IMX636 Live Feed ({width}x{height})"
+
+        with MTWindow(
+            title=win_title,
+            width=win_w,
+            height=win_h,
+            mode=BaseWindow.RenderMode.BGR,
+        ) as window:
+
+            def keyboard_cb(key, scancode, action, mods):
+                if action != UIAction.RELEASE:
+                    return
+                if key == UIKeyEvent.KEY_ESCAPE or key == UIKeyEvent.KEY_Q:
+                    window.set_close_flag()
+                elif key == UIKeyEvent.KEY_R or key == UIKeyEvent.KEY_SPACE:
+                    if recorder is None:
+                        start_recording()
+                    else:
+                        stop_recording()
+
+            window.set_keyboard_callback(keyboard_cb)
+
+            def on_cd_frame_cb(ts, cd_frame):
+                if dual_mode and rgb_manager is not None:
+                    canvas = np.zeros((win_h, win_w, 3), dtype=np.uint8)
+                    canvas[:banner_h, :] = (20, 22, 26)
+
+                    # Linkes Panel: Event-Kamera
+                    ev_panel = cv2.resize(cd_frame, (panel_w, panel_h), interpolation=cv2.INTER_AREA)
+                    cv2.putText(
+                        ev_panel,
+                        f"Event: IMX636 ({width}x{height})",
+                        (12, 26),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.58,
+                        (220, 235, 255),
+                        1,
+                        cv2.LINE_AA,
+                    )
+                    canvas[banner_h:, :panel_w] = ev_panel
+
+                    # Rechtes Panel: Parallele USB-RGB-Kamera
+                    rgb_fr, rgb_fps = rgb_manager.get_latest_frame()
+                    if rgb_fr is not None:
+                        rgb_panel = _resize_letterbox(rgb_fr, panel_w, panel_h)
+                    else:
+                        rgb_panel = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)
+                        cv2.putText(
+                            rgb_panel,
+                            "Warte auf RGB-Frame...",
+                            (20, panel_h // 2),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.7,
+                            (160, 160, 160),
+                            1,
+                            cv2.LINE_AA,
+                        )
+                    cv2.putText(
+                        rgb_panel,
+                        f"RGB: {rgb_manager.camera_name} ({rgb_manager.width}x{rgb_manager.height} @ {rgb_fps:.1f} FPS)",
+                        (12, 26),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55,
+                        (255, 240, 180),
+                        1,
+                        cv2.LINE_AA,
+                    )
+                    canvas[banner_h:, panel_w:] = rgb_panel
+                    cv2.line(canvas, (panel_w, banner_h), (panel_w, win_h), (70, 75, 85), 2)
+
+                    # Oberes Status-Banner
+                    if recorder is not None:
+                        cv2.circle(canvas, (22, 22), 9, (0, 0, 255), -1)
+                        fmt_badge = "+".join(f.upper() for f in active_formats) + f"+{args.rgb_container.upper()}"
+                        rgb_cnt = rgb_manager.get_recording_frame_count()
+                        elapsed_s = max(recorder.duration_sec, (time.perf_counter_ns() - rec_start_wall_ns) / 1e9)
+                        status_text = (
+                            f"REC [{fmt_badge}]  {elapsed_s:5.1f}s  |  "
+                            f"Events: {recorder.total_events / 1e6:5.2f}M  |  "
+                            f"RGB: {rgb_cnt} Frames  (Taste 'R': Stop)"
+                        )
+                        cv2.putText(
+                            canvas,
+                            status_text,
+                            (40, 28),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.60,
+                            (90, 90, 255),
+                            2,
+                            cv2.LINE_AA,
+                        )
+                    else:
+                        cv2.putText(
+                            canvas,
+                            "LIVE [DUAL: Event + RGB]  |  'R' / LEERTASTE: Aufnahme starten  |  'Q' / 'ESC': Beenden",
+                            (16, 28),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.58,
+                            (180, 230, 180),
+                            1,
+                            cv2.LINE_AA,
+                        )
+                    window.show_async(np.ascontiguousarray(canvas, dtype=np.uint8))
+                else:
+                    display_frame = cd_frame.copy()
+                    if recorder is not None:
+                        cv2.circle(display_frame, (28, 30), 10, (0, 0, 255), -1)
+                        fmt_badge = "+".join(f.upper() for f in active_formats)
+                        elapsed_s = max(recorder.duration_sec, (time.perf_counter_ns() - rec_start_wall_ns) / 1e9)
+                        status_text = (
+                            f"REC [{fmt_badge}]  {elapsed_s:5.1f}s  |  "
+                            f"{recorder.total_events / 1e6:5.2f}M Events  (Taste 'R': Stop)"
+                        )
+                        cv2.putText(
+                            display_frame,
+                            status_text,
+                            (48, 37),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.65,
+                            (80, 80, 255),
+                            2,
+                            cv2.LINE_AA,
+                        )
+                    else:
+                        cv2.putText(
+                            display_frame,
+                            "LIVE  |  Taste 'R' oder LEERTASTE: Aufnahme starten  |  'Q' / 'ESC': Beenden",
+                            (20, 34),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.58,
+                            (180, 220, 180),
+                            1,
+                            cv2.LINE_AA,
+                        )
+                    window.show_async(display_frame)
+
+            frame_gen.set_output_callback(on_cd_frame_cb)
+
+            print("--------------------------------------------------------------------------------")
+            print(f"Live-Feed gestartet! Modus: {'DUAL (Event + RGB)' if dual_mode else 'NUR EVENT-KAMERA'}")
+            print("  [R] oder [LEERTASTE] : Parallele Aufnahme starten / stoppen")
+            print("  [Q] oder [ESC]       : Programm beenden")
+            print(f"  Event-Formate        : {', '.join('.' + f for f in active_formats)}")
+            if rgb_manager is not None:
+                print(
+                    f"  RGB-Kamera           : [{rgb_manager.camera_index}] {rgb_manager.camera_name} "
+                    f"({rgb_manager.width}x{rgb_manager.height} -> _{'rgb.' + args.rgb_container})"
+                )
+            print(f"  Standard-Zielordner  : {out_dir}")
+            print("--------------------------------------------------------------------------------")
+
+            try:
+                # 5. Hauptschleife: Events lesen, anzeigen und ggf. mitschreiben
+                for evs in mv_iterator:
+                    EventLoop.poll_and_dispatch()
+
+                    if recorder is not None:
+                        if evs.size > 0:
+                            recorder.record_chunk(evs)
+                        if args.duration is not None:
+                            elapsed_s = max(
+                                recorder.duration_sec,
+                                (time.perf_counter_ns() - rec_start_wall_ns) / 1e9,
+                            )
+                            if elapsed_s >= args.duration:
+                                print(f"\nZiel-Aufnahmedauer ({args.duration:.1f} s) erreicht.")
+                                stop_recording()
+                                if args.exit_after_record:
+                                    window.set_close_flag()
+
+                    frame_gen.process_events(evs)
+
+                    if window.should_close():
+                        break
+            finally:
+                if recorder is not None:
+                    stop_recording()
+    finally:
+        if rgb_manager is not None:
+            rgb_manager.close()
 
     print("Live-Feed beendet.")
 

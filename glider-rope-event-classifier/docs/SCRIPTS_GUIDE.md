@@ -48,57 +48,78 @@ Für das Projekt stehen zwei Umgebungen zur Verfügung:
 
 ## 2. Hilfs- & Kamera-Skripte (`scripts/` & `viewer.py`)
 
-### 2.1 `scripts/show_imx636_feed.py` (bzw. `viewer.py`) – Live-Kamera-Feed & Multi-Format-Recorder
+### 2.1 `scripts/show_imx636_feed.py` (bzw. `viewer.py`) – Dual-Kamera Live-Feed & Synchronisierter Recorder
 
-Öffnet den Live-Stream einer angeschlossenen **Prophesee Event-Kamera (z. B. EVK3 / EVK4 mit Sony IMX636, 1280×720)** oder spielt eine bestehende `.raw`- / `.dat`-Aufnahme ab. Zusätzlich können Events während der Anzeige live in **`.h5` (HDF5)** sowie optional simultan in **`.dat`**, **`.raw`**, **`.npz`** und **`.csv`** aufgenommen werden.
+Öffnet den Live-Stream einer angeschlossenen **Prophesee Event-Kamera (z. B. EVK3 / EVK4 mit Sony IMX636, 1280×720)** sowie **parallel dazu einer angeschlossenen USB-RGB-Kamera** (z. B. `UGREEN Camera`) nebeneinander in einer Side-by-Side-Ansicht (oder spielt eine bestehende `.raw`- / `.dat`-Aufnahme ab).
 
+Während der Anzeige können **beide Kameras zeitsynchronisiert** aufgenommen werden:
+- **Event-Kamera:** `.h5` (Standard, inkl. HDF5-Sync-Attributen) sowie optional simultan `.dat`, `.raw`, `.npz` und `.csv`.
+- **RGB-Kamera:** `<name>_rgb.mp4` (bzw. `.avi` als Fallback) mit automatisch gemessener Real-FPS + `<name>_rgb_timestamps.csv` (exakte `t_rel_us`, `t_wall_ns`, `t_epoch_s` pro Frame).
+- **Sync-Metadaten:** `<name>_sync.json` (verknüpft Event-Dateien, RGB-Video, Frame-Timestamps und Start-Offsets).
+
+- **Automatische RGB-Kamera-Auswahl (`--rgb-camera auto`):** Erkennt angeschlossene DirectShow-/USB-Kameras automatisch und bevorzugt eine externe USB-Kamera (z. B. `UGREEN Camera`) gegenüber einer eingebauten Laptop-Webcam (`720p HD Camera`).
 - **Automatische OpenEB-Pfadkonfiguration:** Das Skript bindet beim Start automatisch die kompilierte OpenEB-Umgebung (`OPENEB_ROOT` bzw. `D:\Ohm\Fächer\NeuromorpheAI\Projekt\openeb\build\...` und `C:\vcpkg\installed\x64-windows\bin`) in `sys.path`, `PATH`, `MV_HAL_PLUGIN_PATH` und `HDF5_PLUGIN_PATH` ein.
 - **Shortcut:** `viewer.py` im Projekt-Hauptverzeichnis ruft direkt `scripts/show_imx636_feed.py` auf.
 
 #### Tastatursteuerung im Live-Fenster
 | Taste | Aktion |
 | :--- | :--- |
-| `R` oder `LEERTASTE` | Startet bzw. stoppt eine Aufnahme interaktiv (beliebig viele Clips nacheinander möglich). Während der Aufnahme erscheint oben links ein roter `REC`-Indikator mit Laufzeit und Event-Zähler. |
+| `R` oder `LEERTASTE` | Startet bzw. stoppt die **parallele Aufnahme beider Kameras** interaktiv (beliebig viele Clips nacheinander möglich). Während der Aufnahme erscheint oben im Banner ein roter `REC`-Indikator mit Laufzeit, Event-Zähler und RGB-Frame-Zähler. |
 | `Q` oder `ESC` | Schließt das Fenster und beendet das Programm (eine laufende Aufnahme wird sauber gespeichert). |
 
 #### Kommandozeilen-Optionen
 | Parameter | Standard | Beschreibung |
 | :--- | :--- | :--- |
-| `-i`, `--input` | `""` (Live-Kamera) | Leer (`""`) für angeschlossene USB-Kamera oder Pfad zu einer `.raw`/`.dat`-Datei. |
-| `-o`, `--record` | `None` | Startet die Aufnahme sofort beim Programmstart in diesen Dateipfad (z. B. `data/recordings/clip01.h5`). |
+| `-i`, `--input` | `""` (Live-Kamera) | Leer (`""`) für angeschlossene Live-Kameras oder Pfad zu einer `.raw`/`.dat`-Datei. |
+| `-o`, `--record` | `None` | Startet die Aufnahme sofort beim Programmstart in diesen Basis-Dateipfad (z. B. `data/recordings/clip01.h5` → erzeugt zusätzlich `clip01_rgb.mp4`, `clip01_rgb_timestamps.csv` und `clip01_sync.json`). |
 | `--out-dir` | `data/recordings` | Zielordner für interaktive Aufnahmen per Taste `R` (`imx636_YYYYMMDD_HHMMSS_01.*`). |
-| `--formats` | `h5` | Liste der Formate, die gleichzeitig geschrieben werden: `h5`, `dat`, `npz`, `csv`, `raw`. |
+| `--formats` | `h5` | Liste der Event-Formate, die gleichzeitig geschrieben werden: `h5`, `dat`, `npz`, `csv`, `raw`. |
 | `--duration` | `None` | Optionale Aufnahmedauer in Sekunden (beendet die aktive Aufnahme automatisch nach Ablauf). |
 | `--exit-after-record` | `False` | Schließt das Fenster automatisch, sobald die über `--duration` gesetzte Aufnahme beendet ist. |
+| `--rgb-camera` | `auto` | Auswahl der parallelen RGB-Kamera: `auto` (bevorzugt externe USB-Kamera), Index (`0`, `1`), Namens-Substring (z. B. `UGREEN`) oder `none` (nur Event-Kamera). |
+| `--list-rgb-cameras` | `False` | Listet alle erkannten USB-/DirectShow-RGB-Kameras mit Index auf und beendet das Programm. |
+| `--rgb-width` / `--rgb-height` | `1280` / `720` | Gewünschte Auflösung der RGB-Kamera. |
+| `--rgb-fps` | `30.0` | Gewünschte Bildrate der RGB-Kamera (Fallback, falls Live-FPS noch nicht gemessen). |
+| `--rgb-codec` | `mp4v` | FourCC-Video-Codec für die RGB-Aufnahme (z. B. `mp4v`, `MJPG`). |
+| `--rgb-container` | `mp4` | Container-Format für das RGB-Video (`mp4` oder `avi`). |
+| `--panel-width` | `640` | Anzeigebreite pro Kamera-Panel in der Dual-Side-by-Side-Ansicht. |
 | `--delta-t` | `10000` (10 ms) | Zeitschritt des `EventsIterator` in Mikrosekunden. |
-| `--accumulation-time` | `20000` (20 ms) | Integrationszeit pro angezeigtem Bild in Mikrosekunden. |
-| `--fps` | `50.0` | Bildwiederholrate des Anzeigefensters. |
+| `--accumulation-time` | `20000` (20 ms) | Integrationszeit pro angezeigtem Event-Bild in Mikrosekunden. |
+| `--fps` | `50.0` | Bildwiederholrate der Event-Anzeige. |
 | `--palette` | `dark` | Farbpalette: `dark`, `light`, `gray`, `coolwarm`. |
 
 #### Beispiele
 ```powershell
-# 1. Interaktiver Live-Viewer (im Fenster Taste 'R' drücken zum Starten/Stoppen einer .h5-Aufnahme)
+# 1. Verfügbare RGB-Kameras mit Index auflisten
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --list-rgb-cameras
+
+# 2. Dual-Live-Viewer (Event + externe USB-RGB-Kamera nebeneinander, Taste 'R' startet/stoppt Aufnahme)
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py
 
-# 2. Interaktiver Modus mit gleichzeitiger Speicherung als .h5, .dat und Hardware-.raw
-& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --formats h5 dat raw
+# 3. Gezielt RGB-Kamera wählen & Event-Stream zusätzlich als .dat und Hardware-.raw speichern
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --rgb-camera UGREEN --formats h5 dat raw
 
-# 3. Direkt beim Start 10 Sekunden in eine HDF5-Datei aufnehmen und danach automatisch beenden
+# 4. Direkt beim Start 10 Sekunden Dual-Aufnahme starten und danach automatisch beenden
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py `
   --record data/recordings/seil_test_01.h5 --duration 10 --exit-after-record
+
+# 5. Nur Event-Kamera ohne parallele RGB-Kamera
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py --rgb-camera none
 ```
 
 ---
 
-### 2.2 `scripts/play_recording.py` – Interaktiver Event-Player für Aufnahmen (`.h5`, `.dat`, `.raw`, `.npz`, `.csv`)
+### 2.2 `scripts/play_recording.py` – Interaktiver Event- & Dual-Player (`.h5`, `.dat`, `.raw`, `.npz`, `.csv` + RGB)
 
 Spielt aufgenommene oder simulierte Event-Dateien (`.h5`, `.hdf5`, `.dat`, `.raw`, `.npz`, `.csv`, `.aedat4`) in einem interaktiven Player-Fenster mit **Zeitleisten-Slider (Trackbar)**, **Zeitlupe/Zeitraffer**, **Einzelbild-Stepping** und **umschaltbaren Farbpaletten** ab.
-- **Automatische Dateierkennung:** Wird kein `-i / --input` angegeben, sucht und öffnet das Skript automatisch die **zuletzt aufgenommene Datei** aus `data/recordings/`.
+- **Automatische synchronisierte Dual-Wiedergabe:** Erkennt automatisch zugehörige RGB-Videos (`*_rgb.mp4` / `*_rgb.avi`), Frame-Timestamps (`*_rgb_timestamps.csv`) sowie Sync-Metadaten (`*_sync.json` bzw. HDF5-Attribute) und zeigt beide Aufnahmen nebeneinander zeitsynchronisiert an.
+- **Automatische Dateierkennung:** Wird kein `-i / --input` angegeben, sucht und öffnet das Skript automatisch die **zuletzt aufgenommene Event-Datei** aus `data/recordings/`.
 
 #### Tastatur- & Maussteuerung im Player-Fenster
 | Taste / Steuerung | Aktion |
 | :--- | :--- |
 | `LEERTASTE` | Pause / Weiter |
+| `V` | Ansicht umschalten: `DUAL` (nebeneinander) → `EVENT` → `RGB` (sofern ein RGB-Video vorhanden ist) |
 | `Pfeil Links` oder `A` | Rückwärts spulen / Einzelbildschritt zurück (pausiert automatisch) |
 | `Pfeil Rechts` oder `D` | Vorwärts spulen / Einzelbildschritt vor (pausiert automatisch) |
 | `Pfeil Oben` oder `W` | Wiedergabegeschwindigkeit erhöhen (`0.05x` bis `4.0x`) |
@@ -115,6 +136,8 @@ Spielt aufgenommene oder simulierte Event-Dateien (`.h5`, `.hdf5`, `.dat`, `.raw
 | Parameter | Standard | Beschreibung |
 | :--- | :--- | :--- |
 | `-i`, `--input` | Neueste Aufnahme | Pfad zur Event-Datei (`.h5`, `.dat`, `.raw`, `.npz`, `.csv`, `.aedat4`). Ohne Angabe wird automatisch die neueste Datei in `data/recordings/` geladen. |
+| `--rgb-video` | Auto-Erkennung | Optionaler expliziter Pfad zu einem Begleit-RGB-Video. |
+| `--no-rgb` | `False` | Deaktiviert die automatische Begleit-RGB-Wiedergabe (spielt nur Events ab). |
 | `--accumulation-ms` | `20.0` | Integrationszeit pro angezeigtem Frame in Millisekunden. |
 | `--fps` | `50.0` | Anzeige-Bildwiederholrate in FPS. |
 | `--speed` | `1.0` | Start-Wiedergabegeschwindigkeit (`1.0` = Echtzeit, `0.25` = 4× Zeitlupe). |
@@ -124,10 +147,10 @@ Spielt aufgenommene oder simulierte Event-Dateien (`.h5`, `.hdf5`, `.dat`, `.raw
 
 #### Beispiele
 ```powershell
-# 1. Automatisch die neueste Aufnahme aus data/recordings/ abspielen
+# 1. Automatisch die neueste Aufnahme aus data/recordings/ abspielen (Dual-Ansicht, falls RGB vorhanden)
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py
 
-# 2. Eine bestimmte .h5- oder .dat-Aufnahme abspielen
+# 2. Eine bestimmte Aufnahme (inkl. zugehörigem *_rgb.mp4) abspielen
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py -i data/recordings/seil_test_01.h5
 
 # 3. In 4-facher Zeitlupe (0.25x) mit 10 ms Akkumulationsfenster und CoolWarm-Palette abspielen
