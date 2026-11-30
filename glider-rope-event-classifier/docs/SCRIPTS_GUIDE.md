@@ -9,9 +9,10 @@ Dieses Dokument beschreibt **alle ausführbaren Skripte und CLI-Module** im Repo
 1. [Umgebung & Python-Interpreter](#1-umgebung--python-interpreter)
 2. [Hilfs- & Kamera-Skripte (`scripts/` & `viewer.py`)](#2-hilfs---kamera-skripte-scripts--viewerpy)
    - [`scripts/show_imx636_feed.py` (bzw. `viewer.py`) – Live-Kamera-Feed & Multi-Format-Recorder](#21-scriptsshow_imx636_feedpy-bzw-viewerpy--live-kamera-feed--multi-format-recorder)
-   - [`scripts/preview_events_video.py` – GIF-/MP4-Video-Renderer für Event-Dateien](#22-scriptspreview_events_videopy--gif-mp4-video-renderer-für-event-dateien)
-   - [`scripts/export_event_stream_demo.py` – Storyboard-, 3D-Event-Wolken- & SNN-Demo-Generator](#23-scriptsexport_event_stream_demopy--storyboard--3d-event-wolken---snn-demo-generator)
-   - [`scripts/create_dummy_real_dataset.py` – Generator für Domain-Shift-Testset & 1,1-s-Windenstream](#24-scriptscreate_dummy_real_datasetpy--generator-für-domain-shift-testset--11-s-windenstream)
+   - [`scripts/play_recording.py` – Interaktiver Event-Player für Aufnahmen (`.h5`, `.dat`, `.raw`, `.npz`, `.csv`)](#22-scriptsplay_recordingpy--interaktiver-event-player-für-aufnahmen-h5-dat-raw-npz-csv)
+   - [`scripts/preview_events_video.py` – GIF-/MP4-Video-Renderer für Event-Dateien](#23-scriptspreview_events_videopy--gif-mp4-video-renderer-für-event-dateien)
+   - [`scripts/export_event_stream_demo.py` – Storyboard-, 3D-Event-Wolken- & SNN-Demo-Generator](#24-scriptsexport_event_stream_demopy--storyboard--3d-event-wolken---snn-demo-generator)
+   - [`scripts/create_dummy_real_dataset.py` – Generator für Domain-Shift-Testset & 1,1-s-Windenstream](#25-scriptscreate_dummy_real_datasetpy--generator-für-domain-shift-testset--11-s-windenstream)
 3. [Kern-Pipeline (`src/`)](#3-kern-pipeline-src)
    - [`src/data_acquisition.py` – Mendeley-Datensatz-Download & leckagefreie Block-Splits](#31-srcdata_acquisitionpy--mendeley-datensatz-download--leckagefreie-block-splits)
    - [`src/generate_dataset.py` – Synthetische v2e-Event-Datensatzgenerierung](#32-srcgenerate_datasetpy--synthetische-v2e-event-datensatzgenerierung)
@@ -89,7 +90,54 @@ Für das Projekt stehen zwei Umgebungen zur Verfügung:
 
 ---
 
-### 2.2 `scripts/preview_events_video.py` – GIF-/MP4-Video-Renderer für Event-Dateien
+### 2.2 `scripts/play_recording.py` – Interaktiver Event-Player für Aufnahmen (`.h5`, `.dat`, `.raw`, `.npz`, `.csv`)
+
+Spielt aufgenommene oder simulierte Event-Dateien (`.h5`, `.hdf5`, `.dat`, `.raw`, `.npz`, `.csv`, `.aedat4`) in einem interaktiven Player-Fenster mit **Zeitleisten-Slider (Trackbar)**, **Zeitlupe/Zeitraffer**, **Einzelbild-Stepping** und **umschaltbaren Farbpaletten** ab.
+- **Automatische Dateierkennung:** Wird kein `-i / --input` angegeben, sucht und öffnet das Skript automatisch die **zuletzt aufgenommene Datei** aus `data/recordings/`.
+
+#### Tastatur- & Maussteuerung im Player-Fenster
+| Taste / Steuerung | Aktion |
+| :--- | :--- |
+| `LEERTASTE` | Pause / Weiter |
+| `Pfeil Links` oder `A` | Rückwärts spulen / Einzelbildschritt zurück (pausiert automatisch) |
+| `Pfeil Rechts` oder `D` | Vorwärts spulen / Einzelbildschritt vor (pausiert automatisch) |
+| `Pfeil Oben` oder `W` | Wiedergabegeschwindigkeit erhöhen (`0.05x` bis `4.0x`) |
+| `Pfeil Unten` oder `S` | Wiedergabegeschwindigkeit verringern (Zeitlupe) |
+| `+` / `-` | Akkumulationsfenster (Integrationszeit in ms) live vergrößern / verkleinern |
+| `C` | Farbpalette live durchschalten (`dark` → `coolwarm` → `gray` → `light`) |
+| `L` | Endlosschleife (`Loop`) ein-/ausschalten |
+| `H` | Status-HUD oben im Bild ein-/ausblenden |
+| `0` oder `R` | Zurück zum Anfang der Aufnahme springen |
+| `Timeline-Slider` | Mit der Maus beliebig an jede Stelle der Aufnahme springen |
+| `Q` oder `ESC` | Player beenden |
+
+#### Kommandozeilen-Optionen
+| Parameter | Standard | Beschreibung |
+| :--- | :--- | :--- |
+| `-i`, `--input` | Neueste Aufnahme | Pfad zur Event-Datei (`.h5`, `.dat`, `.raw`, `.npz`, `.csv`, `.aedat4`). Ohne Angabe wird automatisch die neueste Datei in `data/recordings/` geladen. |
+| `--accumulation-ms` | `20.0` | Integrationszeit pro angezeigtem Frame in Millisekunden. |
+| `--fps` | `50.0` | Anzeige-Bildwiederholrate in FPS. |
+| `--speed` | `1.0` | Start-Wiedergabegeschwindigkeit (`1.0` = Echtzeit, `0.25` = 4× Zeitlupe). |
+| `--palette` | `dark` | Start-Farbpalette: `dark`, `coolwarm`, `gray`, `light`. |
+| `--scale` | `0.0` (Auto) | Skalierungsfaktor (bei kleinen Auflösungen wie `128×96` skaliert `0.0` automatisch scharf hoch). |
+| `--no-loop` | `False` | Stoppt am Ende der Aufnahme anstatt von vorn zu beginnen. |
+
+#### Beispiele
+```powershell
+# 1. Automatisch die neueste Aufnahme aus data/recordings/ abspielen
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py
+
+# 2. Eine bestimmte .h5- oder .dat-Aufnahme abspielen
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py -i data/recordings/seil_test_01.h5
+
+# 3. In 4-facher Zeitlupe (0.25x) mit 10 ms Akkumulationsfenster und CoolWarm-Palette abspielen
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py `
+  -i data/recordings/seil_test_01.h5 --speed 0.25 --accumulation-ms 10 --palette coolwarm
+```
+
+---
+
+### 2.3 `scripts/preview_events_video.py` – GIF-/MP4-Video-Renderer für Event-Dateien
 
 Rendert animierte Zeitlupen-Vorschauvideos (`.gif` oder `.mp4`) aus einer einzelnen Event-Datei (`.h5`, `.dat`, `.npz`, `.csv`, `.raw`), einem ganzen Verzeichnis oder einem `manifest.csv` (Grid-Ansicht mit `INTACT` vs. `DAMAGED`).
 
@@ -122,7 +170,7 @@ python scripts/preview_events_video.py `
 
 ---
 
-### 2.3 `scripts/export_event_stream_demo.py` – Storyboard-, 3D-Event-Wolken- & SNN-Demo-Generator
+### 2.4 `scripts/export_event_stream_demo.py` – Storyboard-, 3D-Event-Wolken- & SNN-Demo-Generator
 
 Wählt drei strikt ungesehene Test-Seilbilder (`Intaktes Dyneema-Seil`, `Echter Core-Out-Schaden`, `Prozeduraler Litzenriss`), führt die virtuelle Kamerafahrt sowie das `v2e`-DVS-Sensormodell aus, klassifiziert die entstehenden Event-Streams mit dem vortrainierten `SpikingEventRopeNet` und exportiert:
 - `outputs/demo_streams/demo_intact.h5`, `demo_coreout.h5`, `demo_cut_strand.h5`
@@ -136,7 +184,7 @@ python scripts/export_event_stream_demo.py
 
 ---
 
-### 2.4 `scripts/create_dummy_real_dataset.py` – Generator für Domain-Shift-Testset & 1,1-s-Windenstream
+### 2.5 `scripts/create_dummy_real_dataset.py` – Generator für Domain-Shift-Testset & 1,1-s-Windenstream
 
 Erzeugt ausschließlich aus zurückgehaltenen Test-Bildern (ohne Überschneidung mit Train/Val) ein domänenverschobenes Pseudo-Prüfstands-Dataset unter `data/real_events_demo/`:
 - **Geänderte Sensorauflösung:** `160×120` statt `128×96`

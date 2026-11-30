@@ -47,6 +47,7 @@ glider-rope-event-classifier/
 │   └── CONVERSATION_HANDOFF.md
 ├── scripts/
 │   ├── show_imx636_feed.py            # Prophesee IMX636 Live-Kamera-Feed & Multi-Format-Recorder (.h5, .dat, .raw, .npz, .csv)
+│   ├── play_recording.py              # Interaktiver Event-Player zum Abspielen von Aufnahmen (.h5, .dat, .raw, .npz, .csv, .aedat4)
 │   ├── preview_events_video.py        # Rendert GIF-/MP4-Video-Previews aus Event-Dateien (.h5, .dat, .npz, .csv, .raw) & Manifesten
 │   ├── export_event_stream_demo.py    # Erzeugt 3x4-Storyboard, 3D-Event-Wolke, animiertes GIF & SNN-Demo-Streams
 │   └── create_dummy_real_dataset.py   # Erzeugt domänenverschobenes Testset & 1,1s-Windenstream
@@ -144,7 +145,12 @@ Zeigt den Live-Feed einer angeschlossenen **Prophesee IMX636 Event-Kamera** (128
 & "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/show_imx636_feed.py `
   --record data/recordings/seil_aufnahme_01.h5 --duration 10 --exit-after-record
 
-# 4. Aufgenommene .h5/.dat-Datei als GIF- oder MP4-Video rendern
+# 4. Aufgenommene Datei interaktiv mit Zeitleiste, Pause/Einzelbild & Zeitlupe abspielen
+#    (ohne -i wird automatisch die neueste Aufnahme aus data/recordings/ geladen)
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py
+& "C:\tmp\prophesee\py3venv\Scripts\python.exe" scripts/play_recording.py -i data/recordings/seil_aufnahme_01.h5 --speed 0.25
+
+# 5. Aufgenommene .h5/.dat-Datei als GIF- oder MP4-Video exportieren
 python scripts/preview_events_video.py --input data/recordings/seil_aufnahme_01.h5 --out outputs/seil_aufnahme_01.gif
 ```
 
