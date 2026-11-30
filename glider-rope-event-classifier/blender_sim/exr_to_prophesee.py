@@ -462,7 +462,7 @@ def convert_exr_sequence_to_events(
     gt_meta["event_rate_mev_s"] = round(mev_s, 4)
     gt_meta["on_polarity_fraction"] = round(on_frac, 4)
     gt_meta["imx636_params"] = asdict(params)
-    gt_meta["exported_files"] = exported_paths
+    gt_meta["exported_files"] = {k: Path(v).name for k, v in exported_paths.items()}
 
     final_gt_path = out_stem.parent / f"{out_stem.name}_gt.json"
     with open(final_gt_path, "w", encoding="utf-8") as f:

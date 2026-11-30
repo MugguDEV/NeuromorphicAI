@@ -614,17 +614,27 @@ MANIFEST_FIELDNAMES: list[str] = [
 ]
 
 
+def _to_portable_rel(path_str: str, output_dir: Path) -> str:
+    if not path_str:
+        return ""
+    try:
+        return Path(path_str).resolve().relative_to(output_dir.resolve()).as_posix()
+    except ValueError:
+        return Path(path_str).as_posix()
+
+
 def _build_manifest_row(
     job: dict[str, Any],
     gt_meta: dict[str, Any],
+    output_dir: Path,
     primary_file: str,
     dat_file: str,
     gt_json_path: str,
 ) -> dict[str, Any]:
     return {
-        "filepath": primary_file,
-        "dat_filepath": dat_file,
-        "gt_json": gt_json_path,
+        "filepath": _to_portable_rel(primary_file, output_dir),
+        "dat_filepath": _to_portable_rel(dat_file, output_dir),
+        "gt_json": _to_portable_rel(gt_json_path, output_dir),
         "label": int(gt_meta["label"]),
         "subtype": str(gt_meta["subtype"]),
         "severity": str(gt_meta["severity"]),
@@ -655,6 +665,7 @@ def _write_manifest(manifest_path: Path, rows: list[dict[str, Any]]) -> None:
 
 def _try_load_completed_job(
     job: dict[str, Any],
+    output_dir: Path,
     formats: list[str],
 ) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
     """If `.h5`/`.dat` and `*_gt.json` already exist on disk, resume without re-rendering."""
@@ -680,6 +691,7 @@ def _try_load_completed_job(
     row = _build_manifest_row(
         job=job,
         gt_meta=gt_meta,
+        output_dir=output_dir,
         primary_file=primary,
         dat_file=str(dat_p) if dat_p.exists() else "",
         gt_json_path=str(final_gt),
@@ -752,6 +764,7 @@ def _convert_completed_job(
     row = _build_manifest_row(
         job=job,
         gt_meta=gt_meta,
+        output_dir=output_dir,
         primary_file=primary_file,
         dat_file=conv["exported_paths"].get("dat", ""),
         gt_json_path=conv["gt_json_path"],
@@ -828,7 +841,7 @@ def run_batch(
     for job in jobs:
         j_idx = int(job["job_index"])
         if not overwrite:
-            done = _try_load_completed_job(job, formats)
+            done = _try_load_completed_job(job, output_dir, formats)
             if done is not None:
                 row, prev = done
                 rows_by_idx[j_idx] = row
