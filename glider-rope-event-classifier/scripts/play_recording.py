@@ -43,7 +43,16 @@ import time
 from pathlib import Path
 from typing import Any
 
-import cv2
+try:
+    import cv2
+except ModuleNotFoundError as exc:
+    raise SystemExit(
+        "Fehlendes Modul 'cv2' (OpenCV) in diesem Python-Environment:\n"
+        f"  {sys.executable}\n"
+        "Bitte installieren mit:\n"
+        f"  \"{sys.executable}\" -m pip install opencv-python\n"
+        "oder in der Control-Center-UI den Python-Pfad auf das Projekt-venv umstellen."
+    ) from exc
 import h5py
 import numpy as np
 

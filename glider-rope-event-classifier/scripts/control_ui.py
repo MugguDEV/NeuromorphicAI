@@ -51,18 +51,33 @@ def detect_project_paths(project_root: Path | None = None) -> dict[str, Path | N
     """Ermittelt automatisch die Pfade zu Python-Environments, OpenEB und Aufnahmen."""
     root = Path(project_root).resolve() if project_root is not None else PROJECT_ROOT
 
+    venv_candidates: list[Path] = []
+    active_venv = os.environ.get("VIRTUAL_ENV", "").strip()
+    if active_venv:
+        venv_candidates.extend(
+            [
+                Path(active_venv) / "Scripts" / "python.exe",
+                Path(active_venv) / "bin" / "python",
+            ]
+        )
+    for base_dir in (root, root.parent):
+        for venv_name in ("venv", ".venv"):
+            venv_candidates.extend(
+                [
+                    base_dir / venv_name / "Scripts" / "python.exe",
+                    base_dir / venv_name / "bin" / "python",
+                ]
+            )
+
+    ml_candidates = [*venv_candidates, Path(sys.executable)]
+    ml_python = next((p for p in ml_candidates if p.exists()), Path(sys.executable))
+
     cam_candidates = [
         Path(r"C:\tmp\prophesee\py3venv\Scripts\python.exe"),
+        *venv_candidates,
         Path(sys.executable),
     ]
     camera_python = next((p for p in cam_candidates if p.exists()), Path(sys.executable))
-
-    ml_candidates = [
-        root / ".venv" / "Scripts" / "python.exe",
-        root / ".venv" / "bin" / "python",
-        Path(sys.executable),
-    ]
-    ml_python = next((p for p in ml_candidates if p.exists()), Path(sys.executable))
 
     openeb_env = os.environ.get("OPENEB_ROOT", "").strip()
     viewer_candidates: list[Path] = []

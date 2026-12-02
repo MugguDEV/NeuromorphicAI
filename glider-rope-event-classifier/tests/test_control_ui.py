@@ -33,6 +33,24 @@ class TestControlUIHelpers(unittest.TestCase):
         self.assertIn("metavision_viewer", paths)
         self.assertEqual(paths["recordings_dir"], PROJECT_ROOT.resolve() / "data" / "recordings")
 
+    def test_detect_project_paths_finds_project_venv(self) -> None:
+        import os
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp) / "glider-rope-event-classifier"
+            fake_py = fake_root / "venv" / "Scripts" / "python.exe"
+            fake_py.parent.mkdir(parents=True, exist_ok=True)
+            fake_py.write_bytes(b"PY")
+
+            with patch.dict(os.environ, {"VIRTUAL_ENV": ""}, clear=False):
+                paths = detect_project_paths(fake_root)
+            self.assertEqual(paths["ml_python"], fake_py.resolve())
+            self.assertIn(
+                paths["camera_python"],
+                {fake_py.resolve(), Path(r"C:\tmp\prophesee\py3venv\Scripts\python.exe")},
+            )
+
     def test_scan_recordings_filters_companion_files_and_detects_rgb(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             rec_dir = Path(tmp)
