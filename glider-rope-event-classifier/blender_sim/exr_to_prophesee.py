@@ -6,6 +6,7 @@ import argparse
 import json
 import shutil
 import sys
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,14 @@ if str(PROJECT_ROOT) not in sys.path:
 import numpy as np
 
 from src.event_io import EventArray, save_events_h5, save_prophesee_dat
+
+
+class EXRReadError(RuntimeError):
+    """Raised when an OpenEXR frame is missing, truncated, locked, or corrupt."""
+
+    def __init__(self, path: str | Path, message: str) -> None:
+        self.path = Path(path)
+        super().__init__(message)
 
 
 @dataclass
@@ -61,58 +70,99 @@ def sample_imx636_params(cfg: dict[str, Any], rng: np.random.Generator) -> IMX63
     )
 
 
-def read_linear_exr_rgb(path: str | Path) -> np.ndarray:
-    """
-    Read a 16-bit/32-bit linear OpenEXR file as `float32` RGB `(H, W, 3)` without
-    any tone-mapping or `[0, 1]` clipping so `>120 dB` HDR highlights remain intact.
-    """
-    path = Path(path)
+def _read_with_openexr(path: Path) -> np.ndarray:
+    import OpenEXR  # type: ignore
+
+    if hasattr(OpenEXR, "File"):
+        with OpenEXR.File(str(path)) as exr_file:
+            ch = exr_file.channels()
+            if "RGB" in ch:
+                rgb = np.array(ch["RGB"].pixels, dtype=np.float32, copy=True)
+            elif "RGBA" in ch:
+                rgb = np.array(ch["RGBA"].pixels, dtype=np.float32, copy=True)[..., :3]
+            elif all(k in ch for k in ("R", "G", "B")):
+                rgb = np.stack(
+                    [np.array(ch[k].pixels, dtype=np.float32, copy=True) for k in ("R", "G", "B")],
+                    axis=-1,
+                )
+            else:
+                first_arr = np.array(next(iter(ch.values())).pixels, dtype=np.float32, copy=True)
+                rgb = first_arr[..., :3] if first_arr.ndim == 3 else np.repeat(first_arr[..., None], 3, axis=-1)
+            return np.maximum(np.nan_to_num(rgb, nan=0.0, posinf=1e4, neginf=0.0), 0.0)
+
+    # Legacy OpenEXR.InputFile API fallback
+    import Imath  # type: ignore
+
+    inp = OpenEXR.InputFile(str(path))
     try:
-        import OpenEXR  # type: ignore
-
-        if hasattr(OpenEXR, "File"):
-            with OpenEXR.File(str(path)) as exr_file:
-                ch = exr_file.channels()
-                if "RGB" in ch:
-                    rgb = np.asarray(ch["RGB"].pixels, dtype=np.float32)
-                elif "RGBA" in ch:
-                    rgb = np.asarray(ch["RGBA"].pixels, dtype=np.float32)[..., :3]
-                elif all(k in ch for k in ("R", "G", "B")):
-                    rgb = np.stack(
-                        [np.asarray(ch[k].pixels, dtype=np.float32) for k in ("R", "G", "B")],
-                        axis=-1,
-                    )
-                else:
-                    first_arr = np.asarray(next(iter(ch.values())).pixels, dtype=np.float32)
-                    rgb = first_arr[..., :3] if first_arr.ndim == 3 else np.repeat(first_arr[..., None], 3, axis=-1)
-                return np.maximum(np.nan_to_num(rgb, nan=0.0, posinf=1e4, neginf=0.0), 0.0)
-
-        # Legacy OpenEXR.InputFile API fallback
-        import Imath  # type: ignore
-
-        inp = OpenEXR.InputFile(str(path))
         hdr = inp.header()
         dw = hdr["dataWindow"]
         w = dw.max.x - dw.min.x + 1
         h = dw.max.y - dw.min.y + 1
         pt = Imath.PixelType(Imath.PixelType.FLOAT)
         r, g, b = (np.frombuffer(inp.channel(c, pt), dtype=np.float32).reshape(h, w) for c in ("R", "G", "B"))
-        rgb = np.stack([r, g, b], axis=-1)
+        rgb = np.stack([r, g, b], axis=-1).copy()
         return np.maximum(np.nan_to_num(rgb, nan=0.0, posinf=1e4, neginf=0.0), 0.0)
+    finally:
+        if hasattr(inp, "close"):
+            inp.close()
+
+
+def read_linear_exr_rgb(path: str | Path) -> np.ndarray:
+    """
+    Read a 16-bit/32-bit linear OpenEXR file as `float32` RGB `(H, W, 3)` without
+    any tone-mapping or `[0, 1]` clipping so `>120 dB` HDR highlights remain intact.
+    """
+    path = Path(path)
+    last_err: Exception | None = None
+    have_backend = False
+
+    try:
+        import OpenEXR  # type: ignore  # noqa: F401
+
+        have_backend = True
+        for attempt in range(2):
+            try:
+                return _read_with_openexr(path)
+            except Exception as exc:
+                last_err = exc
+                if attempt == 0:
+                    time.sleep(0.05)
     except ImportError:
         pass
 
     try:
         import imageio.v3 as iio  # type: ignore
 
-        arr = np.asarray(iio.imread(path), dtype=np.float32)
-        if arr.ndim == 2:
-            arr = np.repeat(arr[..., None], 3, axis=-1)
-        return np.maximum(arr[..., :3], 0.0)
-    except ImportError as exc:
+        have_backend = True
+        try:
+            arr = np.asarray(iio.imread(path), dtype=np.float32)
+            if arr.ndim == 2:
+                arr = np.repeat(arr[..., None], 3, axis=-1)
+            return np.maximum(np.nan_to_num(arr[..., :3], nan=0.0, posinf=1e4, neginf=0.0), 0.0)
+        except Exception as exc:
+            if last_err is None:
+                last_err = exc
+    except ImportError:
+        pass
+
+    if not have_backend:
         raise ImportError(
             "Reading OpenEXR HDR frames requires the `OpenEXR` package (`pip install OpenEXR`)."
-        ) from exc
+        )
+    raise EXRReadError(path, f"Unable to read OpenEXR frame '{path}': {last_err}") from last_err
+
+
+def is_exr_readable(path: str | Path) -> bool:
+    """Return True iff `path` exists, is non-trivial in size, and decodes cleanly as OpenEXR."""
+    p = Path(path)
+    try:
+        if not (p.exists() and p.stat().st_size > 2048):
+            return False
+        read_linear_exr_rgb(p)
+        return True
+    except Exception:
+        return False
 
 
 def linear_rgb_to_luminance(rgb_frames: np.ndarray) -> np.ndarray:

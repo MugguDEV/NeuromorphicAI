@@ -394,8 +394,15 @@ def render_single_clip(
 
         exr_path = exr_dir / f"frame_{frame_idx:05d}.exr"
         if not (exr_path.exists() and exr_path.stat().st_size > 2048):
-            scene.render.filepath = str(exr_path)
+            tmp_exr_path = exr_dir / f"_tmp_frame_{frame_idx:05d}.exr"
+            if tmp_exr_path.exists():
+                tmp_exr_path.unlink(missing_ok=True)
+            scene.render.filepath = str(tmp_exr_path)
             bpy.ops.render.render(write_still=True)
+            if tmp_exr_path.exists() and tmp_exr_path.stat().st_size > 2048:
+                tmp_exr_path.replace(exr_path)
+            elif tmp_exr_path.exists():
+                tmp_exr_path.unlink(missing_ok=True)
             if (frame_idx + 1) % 20 == 0:
                 _purge_render_result_images()
                 gc.collect()
@@ -447,8 +454,10 @@ def render_single_clip(
         "frames": frame_annotations,
     }
 
-    with open(gt_json_path, "w", encoding="utf-8") as f:
+    tmp_gt_path = gt_json_path.with_suffix(".json.tmp")
+    with open(tmp_gt_path, "w", encoding="utf-8") as f:
         json.dump(gt_payload, f, indent=2)
+    tmp_gt_path.replace(gt_json_path)
 
     clear_blender_scene()
     return gt_payload

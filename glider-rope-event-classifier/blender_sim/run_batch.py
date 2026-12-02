@@ -33,7 +33,9 @@ from blender_sim import (
     INTACT_CLASSES,
 )
 from blender_sim.exr_to_prophesee import (
+    EXRReadError,
     convert_exr_sequence_to_events,
+    is_exr_readable,
     sample_imx636_params,
 )
 from src.dataset import project_events_to_sensor
@@ -782,6 +784,56 @@ def _convert_completed_job(
     return row, prev_item
 
 
+def _purge_corrupt_exrs(job: dict[str, Any], known_bad: Path | None = None) -> int:
+    """Delete corrupt/unreadable EXR frame(s) and temp GT JSON so Blender only re-renders missing frames."""
+    removed = 0
+    exr_dir = Path(job["exr_dir"])
+    gt_p = Path(job["gt_json_path"])
+    if gt_p.exists():
+        gt_p.unlink(missing_ok=True)
+
+    known_bad_resolved = known_bad.resolve() if known_bad is not None else None
+    if known_bad is not None and known_bad.exists():
+        known_bad.unlink(missing_ok=True)
+        removed += 1
+
+    if exr_dir.exists():
+        for tmp_p in exr_dir.glob("_tmp_frame_*.exr"):
+            tmp_p.unlink(missing_ok=True)
+        # Frames strictly before `known_bad` already decoded cleanly; validate from `known_bad` onward.
+        start_name = known_bad.name if known_bad is not None else ""
+        for p in sorted(exr_dir.glob("frame_*.exr")):
+            if known_bad_resolved is not None and p.resolve() == known_bad_resolved:
+                continue
+            if start_name and p.name < start_name:
+                continue
+            if not is_exr_readable(p):
+                p.unlink(missing_ok=True)
+                removed += 1
+    return removed
+
+
+def _convert_with_recovery(
+    job: dict[str, Any],
+    cfg: dict[str, Any],
+    output_dir: Path,
+    formats: list[str],
+    cleanup_exr: bool,
+    blender_exe: str,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Convert rendered EXRs to events, automatically re-rendering corrupt EXR frames once if needed."""
+    try:
+        return _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+    except EXRReadError as exc:
+        bad_count = _purge_corrupt_exrs(job, known_bad=exc.path)
+        print(
+            f"[warn] Corrupt/unreadable EXR in {job['split']}/{job['clip_name']} ({exc.path.name}); "
+            f"removed {bad_count} bad frame(s) and re-rendering missing frame(s) in fresh Blender process..."
+        )
+        _run_blender_jobs_json(blender_exe, cfg, [job])
+        return _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+
+
 def run_batch(
     config_path: str | Path = THIS_DIR / "sim_config.yaml",
     output_dir_override: str | Path | None = None,
@@ -850,7 +902,16 @@ def run_batch(
                 continue
             if _is_exr_sequence_complete(job):
                 print(f"[resume] Converting already-rendered EXRs for {job['split']}/{job['clip_name']}...")
-                row, prev = _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+                try:
+                    row, prev = _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+                except EXRReadError as exc:
+                    bad_count = _purge_corrupt_exrs(job, known_bad=exc.path)
+                    print(
+                        f"[warn] Corrupt/unreadable EXR in {job['split']}/{job['clip_name']} "
+                        f"({exc.path.name}); removed {bad_count} bad frame(s) and queued for re-render."
+                    )
+                    todo_render.append(job)
+                    continue
                 rows_by_idx[j_idx] = row
                 if prev is not None:
                     preview_items.append(prev)
@@ -874,7 +935,16 @@ def run_batch(
             for job in chunk:
                 j_idx = int(job["job_index"])
                 if _is_exr_sequence_complete(job):
-                    row, prev = _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+                    try:
+                        row, prev = _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+                    except EXRReadError as exr_exc:
+                        bad_count = _purge_corrupt_exrs(job, known_bad=exr_exc.path)
+                        print(
+                            f"[warn] Corrupt/unreadable EXR in {job['split']}/{job['clip_name']} "
+                            f"({exr_exc.path.name}); removed {bad_count} bad frame(s) and retrying..."
+                        )
+                        still_needed.append(job)
+                        continue
                     rows_by_idx[j_idx] = row
                     if prev is not None:
                         preview_items.append(prev)
@@ -893,7 +963,7 @@ def run_batch(
                         if attempt == 2:
                             raise
                         print(f"[retry] Resuming partial EXR frames of {job['clip_name']} in fresh Blender process...")
-                row, prev = _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+                row, prev = _convert_with_recovery(job, cfg, output_dir, formats, cleanup_exr, blender_exe)
                 rows_by_idx[j_idx] = row
                 if prev is not None:
                     preview_items.append(prev)
@@ -902,7 +972,7 @@ def run_batch(
 
         for job in chunk:
             j_idx = int(job["job_index"])
-            row, prev = _convert_completed_job(job, cfg, output_dir, formats, cleanup_exr)
+            row, prev = _convert_with_recovery(job, cfg, output_dir, formats, cleanup_exr, blender_exe)
             rows_by_idx[j_idx] = row
             if prev is not None:
                 preview_items.append(prev)
