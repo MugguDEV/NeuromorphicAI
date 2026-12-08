@@ -306,8 +306,10 @@ def render_single_clip(
     )
     rig = build_evk3_camera_and_rope_rig(scene=scene, spec=ok_spec, rope_focus_pt=rope_focus_pt)
 
-    primary_mat, melt_mat, core_mat, tracer_mat = create_rope_materials(rope_spec, seed=int(seed))
-    radius_fn, melt_fn, strand_gaps, parted_zone = make_rope_modifiers(rope_spec, defect_spec)
+    primary_mat, melt_mat, core_mat, tracer_mat, foreign_mat = create_rope_materials(rope_spec, seed=int(seed))
+    radius_fn, melt_fn, strand_gaps, parted_zone, centerline_fn, kink_zone = make_rope_modifiers(
+        rope_spec, defect_spec
+    )
     build_rope_mesh(
         spec=rope_spec,
         parent_obj=rig["rope_rig"],
@@ -319,6 +321,8 @@ def render_single_clip(
         melt_mask_fn=melt_fn,
         strand_gaps=strand_gaps,
         parted_zone=parted_zone,
+        centerline_offset_fn=centerline_fn,
+        kink_zone=kink_zone,
     )
 
     # Relative airflow sweeps protruding fibers opposite to cable motion
@@ -331,6 +335,7 @@ def render_single_clip(
         primary_mat=primary_mat,
         core_mat=core_mat,
         rng=rng,
+        foreign_mat=foreign_mat,
     )
 
     # Sparse whole-rope keypoints for full-rope 2D bounding box tracking

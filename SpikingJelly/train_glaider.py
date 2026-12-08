@@ -96,4 +96,3 @@ if __name__ == "__main__":
     output = Path(__file__).resolve().parent / "runs" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     fit(GlAIder(), get_loader("train", args.batch_size), get_loader("val", args.batch_size),
         device, args.epochs, args.lr, output)
-wwwwdw
