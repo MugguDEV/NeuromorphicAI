@@ -192,3 +192,15 @@ Für die erste Liveversion wird jedes Fenster mit zurückgesetztem Netz ausgewer
 Für den Betrieb zählen erkannte Schadensdurchläufe, verpasste Durchläufe, Fehlalarme pro Minute und die Zeit bis zur ersten Meldung. Mehrere aufeinanderfolgende positive Fenster desselben Schadens zu einer Meldung zusammenfassen.
 
 Vor der Chipauswahl den Speicher für Membranpotenziale, die Spike-Raten je Schicht und den tatsächlichen Durchsatz messen. Danach die Unterstützung für LIF, Pooling und den linearen Ausgang prüfen. BatchNorm-Folding und Gewichtsquantisierung sind mögliche Optimierungen. Nach jeder Änderung die Erkennungsleistung erneut vergleichen.
+
+## GlAIder im Betrieb
+
+[Start-Detector.cmd](../Start-Detector.cmd) startet die lokale Anwendung auf http://127.0.0.1:8766/. Ein Modell aus `runs/*/best.pt` und eine HDF5-Aufnahme auswählen. **Scan recording** verarbeitet 12-ms-Fenster mit wahlweise 12 oder 2 ms Schrittweite. **Download CSV** exportiert die ausgewerteten Fenster mit Zeitstempeln, Score und Schwelle. Der Standardwert 0,5 ist unkalibriert.
+
+**Connect IMX636** startet [camera_bridge.py](../camera_bridge.py) in einem separaten Python-3.10-Prozess. Dafür müssen NumPy und die passenden OpenEB-Bindings in diesem Interpreter verfügbar sein. Bei abweichendem Installationspfad vor dem Start `GLAIDER_CAMERA_PYTHON` auf die passende python.exe setzen. Der Livebetrieb wertet nur das jeweils neueste Fenster aus und zeigt die Anzahl übersprungener Fenster. Mit **Disconnect** die Kamera freigeben. Die Erkennung ist ein Forschungsprototyp und keine Freigabe zur Verwendung eines Seils.
+
+### Getrennte Python-Umgebungen
+
+[Start-Detector.cmd](../Start-Detector.cmd) startet die Inferenz in `.venv` (Python 3.14). Erst beim Klick auf **Connect IMX636** startet der Detektor die Kamera in `SpikingNeuralNetwork/.camera310` (Python 3.10, NumPy 1.26.4, h5py 3.16.0 und lokal eingerichtetes OpenEB). Ein manuelles Umschalten entfällt. Die Variable `GLAIDER_CAMERA_PYTHON` hat Vorrang vor diesem Standardpfad.
+
+Für einen Test ohne Kamera im Projektordner `.\SpikingNeuralNetwork\.venv\Scripts\python.exe check_camera.py` ausführen. Der Test vergleicht sechs über OpenEB eingelesene DAT-Zeitfenster mit dem H5-Eingang derselben Simulation und führt anschließend das neueste gespeicherte Modell aus.

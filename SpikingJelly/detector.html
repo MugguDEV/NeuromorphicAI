@@ -1,0 +1,104 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GlAIder · CableDetector</title>
+<style>
+*{box-sizing:border-box}body{margin:3vh auto;width:min(94%,1280px);background:#09131d;color:#eef6fa;font:15px system-ui}
+header,footer,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:15px 0}
+h1{font-size:24px;margin:0 auto 0 0}small,label,p{color:#abc0d0;line-height:1.55}
+section,aside{background:#122334;border:1px solid #253b4d;padding:18px;border-radius:16px;min-width:0}
+main{display:grid;grid-template-columns:1fr 315px;gap:16px}select,button{padding:10px;border:1px solid #39556b;border-radius:8px;background:#1a3246;color:white;font:inherit;cursor:pointer}
+button:hover{border-color:#41dec9}button:disabled{opacity:.5}#scan{background:#43debf;color:#072320;font-weight:bold}
+#file,input,img{width:100%}img{aspect-ratio:16/9;display:block;image-rendering:pixelated;background:#0a1520;border-radius:8px}
+input{accent-color:#43debf}#score{font-size:48px;font-weight:650;letter-spacing:-2px}#state{font-size:20px;margin:8px 0}
+#bar{height:8px;border-radius:6px;background:#294357;overflow:hidden}#fill{height:100%;background:#43debf}
+#msg{color:#ffb579}hr{border:0;border-top:1px solid #304658;margin:22px 0}#clock{margin-right:auto;font-variant-numeric:tabular-nums}
+@media(max-width:850px){main{grid-template-columns:1fr}}
+</style>
+<header><h1>GlAIder <small> / CableDetector</small></h1><label>Checkpoint <select id="model"></select></label><button id="live">Connect IMX636</button></header>
+<main><section><select id="file" aria-label="Recording"></select>
+<div class="row"><b id="clock">Loading…</b><span style="color:#43debf">● ON</span><span style="color:#ff985b">● OFF</span>● Both</div>
+<img id="frame" alt="12 ms event window">
+<input id="time" type="range" min="0" max="0" value="0" aria-label="Window start">
+<div class="row"><button id="prev">−2 ms</button><button id="scan">Scan recording</button><button id="next">+2 ms</button>
+<label>Scan step <select id="step"><option value="12000">12 ms</option><option value="2000">2 ms</option></select></label></div>
+<small id="stats"></small><div id="msg" role="alert"></div></section>
+<aside><small>DAMAGE SCORE</small><div id="score">—</div><div id="bar"><div id="fill"></div></div><h2 id="state">Waiting for data</h2>
+<label>Alert threshold <b id="level">50%</b><input type="range" id="threshold" min="1" max="99" value="50"></label>
+<hr><b>Session log</b><p id="log">No windows yet</p><button id="export">Download CSV</button> <button id="clear">Clear</button>
+<hr><small id="validation"></small></aside></main>
+<footer><small>Research prototype · Scores are uncalibrated. A low score does not establish that a cable is safe. Live mode can skip windows.</small></footer>
+<script>
+const $=id=>document.getElementById(id)
+let live=false,scan=false,version=0,last=0,skip=0,rows=[],score=null,timer
+async function api(action,extra={}){
+ const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,model:$('model').selectedIndex,file:$('file').selectedIndex,...extra})})
+ const data=await r.json();if(!r.ok)throw Error(data.error);return data
+}
+function controls(){
+ $('scan').textContent=scan?'Pause':'Scan recording'
+ $('live').textContent=live?'Disconnect':'Connect IMX636'
+ for(const k of ['file','model','time','prev','next','scan','step'])$(k).disabled=live
+}
+function pause(){version++;scan=false;clearTimeout(timer);controls()}
+function fail(e){pause();if(live)api('stop').catch(()=>{});live=false;controls();score=null;display();$('msg').textContent=e.message}
+function display(){
+ const threshold=+$('threshold').value,alert=score!==null&&score*100>=threshold
+ $('level').textContent=threshold+'%'
+ $('score').textContent=score===null?'—':(100*score).toFixed(1)+'%'
+ $('state').textContent=score===null?'No prediction':alert?'Check for damage':'Below threshold'
+ $('fill').style.width=(100*score)+'%'
+ $('state').style.color=$('fill').style.background=alert?'#ff965b':'#46dec5'
+}
+function log(){ $('log').textContent=rows.length+' windows · '+rows.filter(r=>r[5]===1).length+' flagged · '+skip+' skipped live' }
+async function draw(){
+ const v=++version
+ try{
+ const r=await api(live?'live':'frame',{t:+$('time').value,last})
+ if(v!==version)return
+ if(r.wait){timer=setTimeout(draw,50);return}
+ if(live){skip+=Math.max(0,r.seq-(last||5)-1);last=r.seq}
+ $('frame').src='data:image/png;base64,'+r.image
+ $('clock').textContent=(live?'LIVE · ':'')+(r.t/1e6).toFixed(6)+' – '+((r.t+12000)/1e6).toFixed(6)+' s'
+ $('stats').textContent=r.events.toLocaleString()+' events · '+r.ms.toFixed(1)+' ms inference'
+ score=r.score;display()
+ const limit=+$('threshold').value/100
+ rows.push([live?'IMX636':$('file').value,r.t,r.t+12000,score,limit,score===null?'':Number(score>=limit),$('model').value,r.ms,skip]);log()
+ if(live)timer=setTimeout(draw,0)
+ else if(scan){
+ const t=Math.min(+$('time').max,r.t+Number($('step').value))
+ if(t===r.t)pause()
+ else timer=setTimeout(()=>{$('time').value=t;draw()},0)
+ }
+ }catch(e){if(v===version)fail(e)}
+}
+async function openFile(){
+ pause();const v=version;score=null;display();$('msg').textContent='';$('frame').removeAttribute('src')
+ try{const r=await api('info');if(v!==version)return
+ $('validation').textContent='Blender validation · Epoch '+r.epoch+' · F1 '+r.f1.toFixed(3)+' · Recall '+r.recall.toFixed(3)
+ $('time').max=r.duration-12000;$('time').value=0;draw()
+ }catch(e){if(v===version)fail(e)}
+}
+$('model').onchange=$('file').onchange=openFile
+$('time').oninput=()=>{pause();timer=setTimeout(draw,100)}
+for(const [id,d] of [['prev',-2000],['next',2000]])$(id).onclick=()=>{pause();$('time').value=+$('time').value+d;draw()}
+$('scan').onclick=()=>{if(scan)return pause();pause();scan=true;controls();draw()}
+$('threshold').oninput=display
+$('live').onclick=async()=>{
+ pause();$('msg').textContent=''
+ try{if(live){live=false;controls();await api('stop');return openFile()}
+ live=true;controls();last=0;score=null;display();$('clock').textContent='Connecting…';$('frame').removeAttribute('src')
+ await api('start');if(live)draw()
+ }catch(e){fail(e)}
+}
+window.onpagehide=()=>{if(live)navigator.sendBeacon('/api',JSON.stringify({action:'stop'}))}
+$('clear').onclick=()=>{rows=[];skip=0;log()}
+$('export').onclick=()=>{
+ const csv=['source,start_us,end_us,damage_score,threshold,flagged,checkpoint,inference_ms,skipped_live_total',...rows.map(r=>r.map(x=>'"'+String(x??'').replaceAll('"','""')+'"').join(','))].join('\r\n')
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='glaider.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+api('list').then(r=>{
+ for(const x of r.models)$('model').add(new Option(x))
+ for(const x of r.files)$('file').add(new Option(x))
+ if(!r.models.length)throw Error('Missing runs/<run>/best.pt. Reload after training.')
+ if(r.files.length)openFile()
+}).catch(fail)
+</script></html>
