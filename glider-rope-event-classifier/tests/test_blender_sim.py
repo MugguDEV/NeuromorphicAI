@@ -71,9 +71,10 @@ class TestBlenderEVK3Sim(unittest.TestCase):
         self.assertEqual(spec_roi.render_height, 192)
         self.assertAlmostEqual(spec_roi.mm_per_px, spec_full.mm_per_px, places=5)
 
-    def test_all_six_procedural_classes_and_modifiers(self) -> None:
+    def test_all_nine_procedural_classes_and_modifiers(self) -> None:
         rng = np.random.default_rng(42)
         rope_spec = sample_rope_spec(self.sim_cfg, rng)
+        self.assertEqual(rope_spec.construction, "dyneema_braid_12")
         s_grid = np.linspace(-0.5, 0.5, 401)
 
         for cls_name in ALL_ROPE_CLASSES:
@@ -88,9 +89,11 @@ class TestBlenderEVK3Sim(unittest.TestCase):
             expected_label = 0 if cls_name in INTACT_CLASSES else 1
             self.assertEqual(d_spec.label, expected_label)
 
-            rad_fn, melt_fn, gaps, parted = make_rope_modifiers(rope_spec, d_spec)
+            rad_fn, melt_fn, gaps, parted, center_fn, kink_zone = make_rope_modifiers(rope_spec, d_spec)
             scales = rad_fn(s_grid)
             melt_mask = melt_fn(s_grid)
+            axis_off = center_fn(s_grid)
+            self.assertEqual(axis_off.shape, (s_grid.shape[0], 3))
 
             if cls_name == "splice_ok":
                 self.assertGreater(float(scales.max()), 1.19)
@@ -98,6 +101,18 @@ class TestBlenderEVK3Sim(unittest.TestCase):
             elif cls_name == "necking_melt":
                 self.assertLess(float(scales.min()), 0.85)
                 self.assertTrue(bool(np.any(melt_mask)))
+            elif cls_name == "partial_break":
+                # Hourglass constriction + majority of strands severed
+                self.assertLess(float(scales.min()), 0.50)
+                self.assertGreater(float(scales.max()), 1.05)
+                self.assertGreaterEqual(len(gaps), 10)
+            elif cls_name == "kink_bend":
+                # Centerline physically bent + concave-side strand buckling zone active
+                self.assertGreater(float(np.linalg.norm(axis_off, axis=1).max()), 0.002)
+                self.assertIsNotNone(kink_zone)
+            elif cls_name == "foreign_twig":
+                self.assertGreater(d_spec.twig_length_mm, 15.0)
+                self.assertIsNotNone(parted)
             elif cls_name == "cut_strand":
                 self.assertGreaterEqual(len(gaps), 1)
             elif cls_name == "core_out":
@@ -229,26 +244,29 @@ class TestBlenderEVK3Sim(unittest.TestCase):
             self.assertEqual(subtypes, set(ALL_ROPE_CLASSES))
             # 50% intact (intact + splice_ok) / 50% damaged
             self.assertEqual(sum(labels), 20)
-            # All 4 cable types represented across both intact and damaged
-            cables_intact = {j["cable_type"] for j in jobs if j["subtype"] in INTACT_CLASSES}
-            cables_damaged = {j["cable_type"] for j in jobs if j["subtype"] not in INTACT_CLASSES}
-            self.assertEqual(cables_intact, set(ALL_CABLE_TYPES))
-            self.assertEqual(cables_damaged, set(ALL_CABLE_TYPES))
+            # Default config focuses 100% on real 12-strand Dyneema braid
+            self.assertEqual({j["cable_type"] for j in jobs}, {"dyneema_braid_12"})
 
-            # Prototype showcase covers all 6 classes, all 4 cable types, and all 3 splits
+            # Prototype showcase covers all 9 classes on dyneema_braid_12 across all 3 splits
             proto_jobs = build_batch_jobs(self.sim_cfg, Path(tmp), prototype_all_classes=True)
-            self.assertEqual(len(proto_jobs), 12)
+            self.assertEqual(len(proto_jobs), 14)
             self.assertEqual({j["subtype"] for j in proto_jobs}, set(ALL_ROPE_CLASSES))
-            self.assertEqual({j["cable_type"] for j in proto_jobs}, set(ALL_CABLE_TYPES))
+            self.assertEqual({j["cable_type"] for j in proto_jobs}, {"dyneema_braid_12"})
             self.assertEqual({j["split"] for j in proto_jobs}, {"train", "val", "test"})
 
-            # Forced single cable type
+            # Explicit mixed_all override still round-robins all 4 cable constructions
+            mixed_jobs = build_batch_jobs(
+                self.sim_cfg, Path(tmp), num_clips=24, cable_type="mixed_all"
+            )
+            self.assertEqual({j["cable_type"] for j in mixed_jobs}, set(ALL_CABLE_TYPES))
+
+            # Forced single alternative cable type
             steel_jobs = build_batch_jobs(
                 self.sim_cfg, Path(tmp), num_clips=8, cable_type="steel_wire_6strand"
             )
             self.assertEqual({j["cable_type"] for j in steel_jobs}, {"steel_wire_6strand"})
 
-    def test_all_four_cable_types_and_six_classes_matrix(self) -> None:
+    def test_all_four_cable_types_and_nine_classes_matrix(self) -> None:
         rng = np.random.default_rng(777)
         s_grid = np.linspace(-0.5, 0.5, 201)
 
@@ -270,17 +288,21 @@ class TestBlenderEVK3Sim(unittest.TestCase):
             for cls_name in ALL_ROPE_CLASSES:
                 sev = "none" if cls_name in INTACT_CLASSES else "heavy"
                 d_spec = plan_defect_spec(cls_name, sev, spec, rng)
-                rad_fn, melt_fn, gaps, parted = make_rope_modifiers(spec, d_spec)
+                rad_fn, melt_fn, gaps, parted, center_fn, kink_zone = make_rope_modifiers(spec, d_spec)
                 scales = rad_fn(s_grid)
+                axis_off = center_fn(s_grid)
                 self.assertTrue(np.all(np.isfinite(scales)))
-                self.assertTrue(np.all(scales > 0.2))
-                if cls_name == "cut_strand":
+                self.assertTrue(np.all(np.isfinite(axis_off)))
+                self.assertTrue(np.all(scales >= 0.15))
+                if cls_name in ("cut_strand", "partial_break"):
                     self.assertGreaterEqual(len(gaps), 1)
                     for idx_s in gaps:
                         self.assertGreaterEqual(idx_s, 0)
                         self.assertLess(idx_s, max(1, spec.num_strands))
-                elif cls_name == "core_out":
+                elif cls_name in ("core_out", "foreign_twig"):
                     self.assertIsNotNone(parted)
+                elif cls_name == "kink_bend":
+                    self.assertIsNotNone(kink_zone)
                 elif cls_name == "necking_melt":
                     self.assertTrue(bool(np.any(melt_fn(s_grid))))
 

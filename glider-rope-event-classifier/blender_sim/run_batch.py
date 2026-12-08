@@ -124,22 +124,24 @@ CABLE_DISPLAY_NAMES: dict[str, str] = {
     "steel_wire_6strand": "Stahlseil 6-litzig",
 }
 
-# Compact 12-clip moving-vehicle showcase: every cable type appears both intact
-# and damaged, all 6 classes are covered, and every split is 50/50 balanced.
+# Compact 14-clip moving-vehicle showcase focused on real 12-strand Dyneema winch cable:
+# covers all 9 classes (intact, splice_ok + all 7 real/procedural defect subtypes), 50/50 balanced per split.
 PROTOTYPE_PLAN: tuple[tuple[str, str, str, str], ...] = (
     # (split, subtype, cable_type, mounting_mode)
     ("train", "intact", "dyneema_braid_12", "vehicle_active"),
+    ("train", "partial_break", "dyneema_braid_12", "vehicle_active"),
+    ("train", "splice_ok", "dyneema_braid_12", "vehicle_no_payout"),
+    ("train", "kink_bend", "dyneema_braid_12", "vehicle_no_payout"),
+    ("train", "intact", "dyneema_braid_12", "vehicle_no_payout"),
+    ("train", "foreign_twig", "dyneema_braid_12", "vehicle_active"),
+    ("train", "intact", "dyneema_braid_12", "vehicle_active"),
     ("train", "fray_chafing", "dyneema_braid_12", "vehicle_no_payout"),
-    ("train", "splice_ok", "kernmantle_sheathed", "vehicle_no_payout"),
-    ("train", "cut_strand", "kernmantle_sheathed", "vehicle_active"),
-    ("train", "intact", "twisted_3strand", "vehicle_no_payout"),
-    ("train", "necking_melt", "twisted_3strand", "vehicle_active"),
-    ("train", "intact", "steel_wire_6strand", "vehicle_active"),
-    ("train", "core_out", "steel_wire_6strand", "vehicle_no_payout"),
-    ("val", "intact", "kernmantle_sheathed", "vehicle_active"),
-    ("val", "fray_chafing", "steel_wire_6strand", "vehicle_active"),
+    ("train", "splice_ok", "dyneema_braid_12", "vehicle_active"),
+    ("train", "cut_strand", "dyneema_braid_12", "vehicle_active"),
+    ("val", "intact", "dyneema_braid_12", "vehicle_active"),
+    ("val", "core_out", "dyneema_braid_12", "vehicle_no_payout"),
     ("test", "splice_ok", "dyneema_braid_12", "vehicle_no_payout"),
-    ("test", "core_out", "kernmantle_sheathed", "vehicle_active"),
+    ("test", "necking_melt", "dyneema_braid_12", "vehicle_active"),
 )
 
 
@@ -179,24 +181,51 @@ def _build_split_class_schedule(
     return schedule
 
 
+def _resolve_active_cable_pool(
+    cfg: dict[str, Any],
+    forced_cable_type: str | None = None,
+) -> list[str]:
+    """
+    Determine active cable constructions for batch scheduling from CLI `--cable-type`
+    or `cfg['rope']['construction']` / `cfg['rope']['cable_types']` weights.
+    """
+    if forced_cable_type is not None:
+        if forced_cable_type in ("mixed", "mixed_all"):
+            return list(ALL_CABLE_TYPES)
+        resolved = CABLE_TYPE_ALIASES.get(forced_cable_type, forced_cable_type)
+        if resolved not in ALL_CABLE_TYPES:
+            raise ValueError(f"Unknown cable type '{forced_cable_type}'. Expected one of {ALL_CABLE_TYPES}.")
+        return [resolved]
+
+    rcfg = cfg.get("rope", {})
+    raw_mode = str(rcfg.get("construction", "dyneema_braid_12"))
+    if raw_mode in CABLE_TYPE_ALIASES:
+        return [CABLE_TYPE_ALIASES[raw_mode]]
+
+    ct_cfg = rcfg.get("cable_types", {})
+    active = [ct for ct in ALL_CABLE_TYPES if float(ct_cfg.get(ct, {}).get("weight", 0.25)) > 0.0]
+    return active if active else ["dyneema_braid_12"]
+
+
 def _assign_cable_types(
     schedule: list[tuple[str, str]],
     counters: dict[str, int],
     forced_cable_type: str | None = None,
+    active_pool: list[str] | None = None,
 ) -> list[str]:
     """
-    Round-robin the 4 cable constructions independently over intact and damaged
-    clips (counters persist across splits), so every cable type is seen with
-    both labels and the global distribution stays uniform.
+    Round-robin the active cable constructions independently over intact and damaged
+    clips (counters persist across splits). When `sim_config.yaml` focuses 100% on
+    `dyneema_braid_12`, every clip uses `dyneema_braid_12`.
     """
+    pool = active_pool if active_pool else (
+        [forced_cable_type] if forced_cable_type is not None else list(ALL_CABLE_TYPES)
+    )
     out: list[str] = []
     for subtype, _sev in schedule:
-        if forced_cable_type is not None:
-            out.append(forced_cable_type)
-            continue
         group = "intact" if subtype in INTACT_CLASSES else "damaged"
         k = counters[group]
-        out.append(ALL_CABLE_TYPES[k % len(ALL_CABLE_TYPES)])
+        out.append(pool[k % len(pool)])
         counters[group] = k + 1
     return out
 
@@ -251,13 +280,10 @@ def build_batch_jobs(
 ) -> list[dict[str, Any]]:
     """
     Build leakage-free batch jobs with strictly disjoint seed namespaces across
-    `train` (70%), `val` (15%), and `test` (15%), stratified over the 6 rope
-    classes and the 4 cable constructions.
+    `train` (70%), `val` (15%), and `test` (15%), stratified over all 9 rope
+    classes and active cable constructions.
     """
-    if cable_type is not None:
-        cable_type = CABLE_TYPE_ALIASES.get(cable_type, cable_type)
-        if cable_type not in ALL_CABLE_TYPES:
-            raise ValueError(f"Unknown cable type '{cable_type}'. Expected one of {ALL_CABLE_TYPES}.")
+    active_pool = _resolve_active_cable_pool(cfg, forced_cable_type=cable_type)
 
     base_seed = int(cfg.get("seed", 20261129))
     ecfg = cfg["export"]
@@ -270,6 +296,7 @@ def build_batch_jobs(
             local_i = split_local[sp]
             split_local[sp] += 1
             sev = "none" if subtype in INTACT_CLASSES else "medium"
+            chosen_ct = active_pool[idx % len(active_pool)] if cable_type is not None else ct
             jobs.append(
                 _make_job(
                     output_dir=output_dir,
@@ -278,7 +305,7 @@ def build_batch_jobs(
                     split=sp,
                     subtype=subtype,
                     severity=sev,
-                    cable_type=cable_type or ct,
+                    cable_type=chosen_ct,
                     mounting_mode=mounting_mode or mode,
                     local_i=local_i,
                     render_scale=render_scale,
@@ -312,7 +339,7 @@ def build_batch_jobs(
             continue
         sp_rng = np.random.default_rng(base_seed + SPLIT_SEED_OFFSETS[sp])
         sched = _build_split_class_schedule(count, cfg, sp_rng)
-        cables = _assign_cable_types(sched, cable_counters, forced_cable_type=cable_type)
+        cables = _assign_cable_types(sched, cable_counters, active_pool=active_pool)
         for local_i, ((subtype, sev), ct) in enumerate(zip(sched, cables)):
             label_group = "intact" if subtype in INTACT_CLASSES else "damaged"
             keys = [("class", subtype), ("cable", ct, label_group)]
@@ -566,24 +593,35 @@ def save_moving_vehicle_gif(
 
 
 def generate_all_previews(preview_items: list[dict[str, Any]], output_dir: Path) -> dict[str, Path]:
-    """Create the 6-class grid, the 4-cable-type grid and the animated GIF."""
+    """Create the 9-class diagnostic grid, optional multi-cable grid, and 4-row animated GIF."""
     out: dict[str, Path] = {}
     cls_items = select_class_preview_items(preview_items)
     if cls_items:
         p = output_dir / "evk3_blender_preview.png"
         save_diagnostic_preview_grid(
-            cls_items, p, suptitle="EVK3 IMX636 | 6 Seilklassen | fahrendes Zugfahrzeug (~30 km/h)"
+            cls_items,
+            p,
+            suptitle=f"EVK3 IMX636 | {len(cls_items)} Dyneema-Seilklassen | fahrendes Zugfahrzeug (~30 km/h)",
         )
         out["classes_png"] = p
     cable_items = select_cable_preview_items(preview_items)
-    if cable_items:
+    if len(cable_items) > 1:
         p = output_dir / "evk3_cable_types_preview.png"
         save_diagnostic_preview_grid(
-            cable_items, p, suptitle="EVK3 IMX636 | 4 Seilarten (Dyneema, Kernmantel, 3-Strang, Stahl)"
+            cable_items, p, suptitle="EVK3 IMX636 | Seilarten-Vergleich"
         )
         out["cables_png"] = p
+        gif_candidates = cable_items
+    else:
+        # Showcase intact + top 3 real field failures in the animated GIF
+        preferred = ("intact", "partial_break", "foreign_twig", "kink_bend")
+        by_sub = {it["gt_meta"]["subtype"]: it for it in cls_items}
+        gif_candidates = [by_sub[k] for k in preferred if k in by_sub]
+        if not gif_candidates:
+            gif_candidates = cls_items[:4]
+    if gif_candidates:
         g = output_dir / "evk3_moving_vehicle_preview.gif"
-        save_moving_vehicle_gif(cable_items, g)
+        save_moving_vehicle_gif(gif_candidates, g)
         if g.exists():
             out["gif"] = g
     return out

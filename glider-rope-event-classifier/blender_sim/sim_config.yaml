@@ -61,68 +61,74 @@ sampling:
   max_frames: 450
 
 rope:
-  # "mixed_all" samples across all 4 glider cable types:
-  #   - "dyneema_braid_12": 12-strand hollow UHMWPE/Dyneema winch braid
-  #   - "kernmantle_sheathed": Woven protective polymer jacket + spiral tracer over UHMWPE core
-  #   - "twisted_3strand": 3-strand Z-laid polypropylene/PE car-tow rope
-  #   - "steel_wire_6strand": Galvanized 6x7 / 6x19 steel winch wire rope
-  construction: "mixed_all"
+  # Default focused 100% on real 12-strand hollow UHMWPE/Dyneema glider winch braid ("dyneema_braid_12").
+  # Other constructions ("kernmantle_sheathed", "twisted_3strand", "steel_wire_6strand", "mixed_all") remain supported via CLI.
+  construction: "dyneema_braid_12"
   length_m: 1.80
-  diameter_mm_range: [4.5, 6.5]
+  diameter_mm_range: [4.8, 6.2]
   num_strands: 12
-  lay_pitch_factor_range: [8.5, 11.5]
-  strand_sides: 7
-  cross_sections_per_m: 130
-  roughness_range: [0.30, 0.55]
-  anisotropic_range: [0.60, 0.85]
-  coat_weight_range: [0.08, 0.22]
-  dirt_stain_prob: 0.45
-  wet_sheen_prob: 0.25
+  lay_pitch_factor_range: [7.8, 10.6]
+  strand_sides: 8
+  cross_sections_per_m: 150
+  roughness_range: [0.32, 0.56]
+  anisotropic_range: [0.62, 0.86]
+  coat_weight_range: [0.06, 0.20]
+  uv_bleach_range: [0.0, 0.72]
+  dirt_stain_prob: 0.65
+  wet_sheen_prob: 0.20
+  surface_fuzz_prob: 0.55
   cable_types:
     dyneema_braid_12:
-      weight: 0.30
-      diameter_mm_range: [4.5, 6.5]
-      lay_pitch_factor_range: [8.5, 11.5]
-      roughness_range: [0.30, 0.52]
+      weight: 1.00
+      diameter_mm_range: [4.8, 6.2]
+      lay_pitch_factor_range: [7.8, 10.6]
+      roughness_range: [0.32, 0.56]
     kernmantle_sheathed:
-      weight: 0.25
+      weight: 0.00
       diameter_mm_range: [5.5, 8.0]
       lay_pitch_factor_range: [7.5, 10.5]
       roughness_range: [0.38, 0.62]
       tracer_prob: 0.85
     twisted_3strand:
-      weight: 0.20
+      weight: 0.00
       diameter_mm_range: [6.5, 9.5]
       lay_pitch_factor_range: [5.5, 7.8]
       roughness_range: [0.46, 0.68]
       tracer_prob: 0.45
     steel_wire_6strand:
-      weight: 0.25
+      weight: 0.00
       diameter_mm_range: [4.2, 5.2]
       lay_pitch_factor_range: [6.2, 8.2]
       roughness_range: [0.22, 0.40]
       metallic_range: [0.85, 0.95]
   colors:
-    safety_yellow: [0.88, 0.72, 0.06]
-    neon_orange: [0.90, 0.26, 0.04]
-    dyneema_grey: [0.62, 0.64, 0.66]
-    natural_white: [0.86, 0.85, 0.81]
-    glider_blue: [0.09, 0.30, 0.76]
-    signal_red: [0.78, 0.10, 0.09]
+    spool_yellow_fresh: [0.95, 0.74, 0.04]
+    spool_amber_gold: [0.92, 0.60, 0.05]
+    weathered_pale_yellow: [0.88, 0.81, 0.34]
+    sun_bleached_cream: [0.87, 0.85, 0.72]
+  color_weights:
+    spool_yellow_fresh: 0.30
+    spool_amber_gold: 0.20
+    weathered_pale_yellow: 0.30
+    sun_bleached_cream: 0.20
   steel_colors:
     galvanized_zinc: [0.58, 0.60, 0.62]
     weathered_steel: [0.42, 0.43, 0.45]
     greased_wire: [0.28, 0.29, 0.30]
 
 classes:
-  # 50% negative (35% intact + 15% splice_ok), 50% positive across 4 defect classes
+  # 50% negative (35% intact incl. heavy dirt/UV-bleach hard negatives + 15% splice_ok),
+  # 50% positive across 7 realistic glider-cable defect classes (weighted toward real field failures)
   weights:
     intact: 0.35
     splice_ok: 0.15
-    fray_chafing: 0.125
-    cut_strand: 0.125
-    core_out: 0.125
-    necking_melt: 0.125
+    partial_break: 0.11
+    kink_bend: 0.09
+    foreign_twig: 0.09
+    fray_chafing: 0.07
+    cut_strand: 0.06
+    core_out: 0.04
+    necking_melt: 0.04
   severities: ["light", "medium", "heavy"]
 
 world:
