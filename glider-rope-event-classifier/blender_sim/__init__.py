@@ -12,6 +12,9 @@ __all__ = [
 
 INTACT_CLASSES: tuple[str, ...] = ("intact", "splice_ok")
 DAMAGED_CLASSES: tuple[str, ...] = (
+    "partial_break",
+    "kink_bend",
+    "foreign_twig",
     "fray_chafing",
     "cut_strand",
     "core_out",

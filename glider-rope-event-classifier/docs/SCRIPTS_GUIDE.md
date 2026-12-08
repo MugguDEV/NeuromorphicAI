@@ -417,16 +417,19 @@ Das Modul `blender_sim/` simuliert einen realistischen Flugplatz-Prüfstand bzw.
 ### 4.1 `blender_sim/run_batch.py` – Batch-Orchestrierung für 3D-Seil- & Zugfahrzeug-Simulation
 
 Steuert den gesamten zweistufigen Simulationsprozess:
-1. Headless-Rendering von linearen 16-Bit-OpenEXR-HDR-Frames in Blender (`render_clip.py`) für **4 Seilarten** (`dyneema_braid_12`, `kernmantle_sheathed`, `twisted_3strand`, `steel_wire_6strand`) und **6 Zustandsklassen** (`intact`, `core_out`, `fray_chafing`, `cut_strand`, `necking_wear`, `splice_or_dirt_intact`).
+1. Headless-Rendering von linearen 16-Bit-OpenEXR-HDR-Frames in Blender (`render_clip.py`), standardmäßig zu **100 % fokussiert auf das reale gelbe / UV-ausgeblichene 12-fach geflochtene Dyneema-Hohlgeflecht** (`dyneema_braid_12`, flachgedrückte Rauten-Litzen inkl. dunkler Abriebstreifen & feiner Gebrauchsfussel) über **9 Zustandsklassen**:
+   - **Negativ (50 %, Label 0):** `intact` (inkl. starker Verschmutzung, UV-Ausbleichung & harmloser Gebrauchsfussel als Hard-Negatives), `splice_ok` (zulässiger Langspleiß).
+   - **Positiv / Beschädigt (50 %, Label 1):** `partial_break` (Fast-Abriss / Sanduhr-Bruchstelle mit zwei aufgepilzten weißen Faserbüscheln & dünnem Reststrang), `kink_bend` (lokaler Knick + einseitig aufgewölbte Litzen-Knubbel), `foreign_twig` (eingeklemmter dunkler Zweig / Astgabel / Halm quer durchs Geflecht), `fray_chafing`, `cut_strand`, `core_out`, `necking_melt`.
+   *(Weitere Seilarten wie `kernmantle_sheathed`, `twisted_3strand`, `steel_wire_6strand` oder `mixed_all` bleiben per `--cable-type` wählbar).*
 2. Konvertierung der linearen HDR-Irradianz-Frames in asynchrone Prophesee-IMX636-Events (`.h5` & `.dat`) inkl. 3D→2D-Bounding-Box-Ground-Truth (`*_gt.json`), `manifest.csv` und Vorschau-Grafiken.
 3. Unterstützt automatisches **Clip- & Frame-Resume**, falls ein langer Batch unterbrochen wurde.
 
 ```powershell
-# Schneller 12-Clip-Prototyp über alle 6 Klassen & 4 Seilarten
-python -m blender_sim.run_batch --prototype --render-scale 25 --num-frames 6 --taa-samples 2
+# Schneller 14-Clip-Prototyp über alle 9 Dyneema-Klassen
+python -m blender_sim.run_batch --prototype --render-scale 25 --num-frames 12 --taa-samples 4
 
-# Gezielt eine Seilart (z. B. 6-litziges Stahlseil) auf fahrendem Zugfahrzeug simulieren
-python -m blender_sim.run_batch --num-clips 40 --cable-type steel_wire_6strand --mounting-mode vehicle_active
+# Vollständigen realistischen Trainingsdatensatz (z. B. 2.400 Clips, 100 % Dyneema 12-Braid) generieren
+python -m blender_sim.run_batch --num-clips 2400
 ```
 
 ### 4.2 `blender_sim/render_clip.py` – Headless Blender OpenEXR-Renderer + 3D→2D Ground-Truth

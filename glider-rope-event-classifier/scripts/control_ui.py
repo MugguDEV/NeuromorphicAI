@@ -596,8 +596,8 @@ class ControlCenterApp:
         self.var_pipe_ood = tk.BooleanVar(value=False)
 
         self.var_sim_prototype = tk.BooleanVar(value=True)
-        self.var_sim_clips = tk.StringVar(value="12")
-        self.var_sim_cable = tk.StringVar(value="all")
+        self.var_sim_clips = tk.StringVar(value="14")
+        self.var_sim_cable = tk.StringVar(value="dyneema_braid_12")
 
     def _configure_window(self) -> None:
         self.root.title("NeuromorphicAI – EVK3 IMX636 Control Center")
@@ -1200,7 +1200,7 @@ class ControlCenterApp:
         f_sim = ttk.Frame(self.pipe_params_container, style="Card.TFrame")
         r_sim = ttk.Frame(f_sim, style="Card.TFrame")
         r_sim.pack(fill="x", pady=4)
-        ttk.Checkbutton(r_sim, text="Prototyp-Modus (12 Clips, schnell)", variable=self.var_sim_prototype).pack(
+        ttk.Checkbutton(r_sim, text="Prototyp-Modus (14 Clips, alle 9 Klassen)", variable=self.var_sim_prototype).pack(
             side="left", padx=(0, 16)
         )
         ttk.Label(r_sim, text="Anzahl Clips:", style="Card.TLabel").pack(side="left")
@@ -1209,7 +1209,7 @@ class ControlCenterApp:
         ttk.Combobox(
             r_sim,
             textvariable=self.var_sim_cable,
-            values=["all", "dyneema_braid_12", "kernmantle_sheathed", "twisted_3strand", "steel_wire_6strand"],
+            values=["dyneema_braid_12", "mixed_all", "kernmantle_sheathed", "twisted_3strand", "steel_wire_6strand"],
             state="readonly",
             width=22,
         ).pack(side="left", padx=4)
