@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="de"><meta charset="utf-8"><title>CableDetector · Event Viewer</title>
+<style>
+*{box-sizing:border-box}body{background:#101927;color:#edf3fa;font:15px system-ui;margin:2vh auto;width:min(96%,1400px)}
+header,section,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+h1{font-size:21px;margin:0 auto 0 0}small,p,label{color:#adc1d6}main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px}
+article,aside{background:#182638;padding:16px;border-radius:14px}button,select,input{font:inherit;color:inherit;background:#243951;border:1px solid #415774;border-radius:7px;padding:8px;cursor:pointer}
+button:hover{border-color:turquoise}button:disabled{opacity:.45}.primary{background:#52e0ce;color:#09252b;font-weight:650}
+#file{width:100%;margin-bottom:12px}canvas{width:100%;max-height:58vh;object-fit:contain;background:#0b121e}
+#seek{width:100%;accent-color:turquoise;margin:0;padding:0}#bar{position:relative;height:6px;background:#30425a}i{position:absolute;height:100%;background:#ffad65}
+#clock{font:15px monospace;margin-right:auto}h2{font-size:17px;margin:0 0 12px}p{line-height:1.55}#rows{max-height:32vh;overflow:auto}
+#rows button{font-size:13px}#msg{color:#ffc084} @media(max-width:900px){main{grid-template-columns:1fr}}
+</style>
+<header><h1>CableDetector <small> / IMX636</small></h1><span id="count"></span><button class="primary" id="csv">CSV exportieren</button></header>
+<main><article>
+<select id="file" aria-label="Aufnahme"></select>
+<canvas width="1280" height="720" id="screen"></canvas>
+<footer><span id="clock"></span><small id="events"></small><span style="color:turquoise">● ON</span><span style="color:#ff9053">● OFF</span>● Beide</footer>
+<div id="bar"></div><input type="range" id="seek" min="0" step="1" value="0" aria-label="Zeit">
+<section><button id="back">←</button><button class="primary" id="play">Start</button><button id="next">→</button>
+<label>Tempo <select id="speed"></select></label><label>Integration <select id="width"></select></label></section>
+<small>Leertaste für Start und Pause · Pfeiltasten für ein Fenster vor oder zurück</small>
+</article>
+<aside><h2>Schaden markieren</h2>
+<p>Beim ersten sichtbaren Schaden den Anfang setzen. Zum letzten sichtbaren Fenster gehen und das Ende setzen.</p>
+<section><button id="begin">A · Anfang</button><span id="pending"></span></section>
+<section><button id="end">B · Ende speichern</button><button id="cancel">Abbruch</button></section>
+<p id="msg" role="status"></p>
+<hr><h2>Diese Aufnahme</h2><div id="rows"></div>
+<p>Ein Klick auf ein Intervall springt zum Anfang. Die CSV enthält alle gespeicherten Schäden aller Aufnahmen.</p>
+<small>Automatisch in diesem Browser gespeichert. Zur Sicherung CSV herunterladen. Unmarkierte Zeiten bleiben offen.</small></aside></main>
+<script>
+const $=id=>document.getElementById(id), key='cabledetector.v1', sec=t=>(t/1e6).toFixed(6)
+let files=[], labels=JSON.parse(localStorage.getItem(key)||'[]'), info, id, t=0, start=null
+let playing=false, timer, version=0, shown=null, anchor, base
+const width=()=>Number($('width').value)*1000
+for(const n of [0.1,0.25,0.5,1,1.5,2,4]) $('speed').add(new Option(n+'×',n,false,n===1))
+for(const n of [1,2,5,10,15,20,25,33,50,75,100,150,250,500]) $('width').add(new Option(n+' ms',n,false,n===25))
+function stop(){playing=false;clearTimeout(timer);$('play').textContent='Start'}
+function error(e){stop();$('msg').textContent=String(e)}
+async function get(url){const r=await fetch(url);if(!r.ok)throw Error(await r.text());return r}
+function list(){
+ $('rows').replaceChildren();$('bar').replaceChildren()
+ $('count').textContent=labels.length+' Intervalle'
+ $('pending').textContent=start===null?'':sec(start)+' s'
+ $('end').disabled=start===null||!shown
+ $('begin').disabled=!shown
+ for(const l of labels.filter(l=>l.file===files[id]&&l.origin===info.origin)){
+  const row=document.createElement('section'),jump=document.createElement('button'),del=document.createElement('button')
+  jump.textContent=sec(l.a)+' – '+sec(l.b)+' s';jump.onclick=()=>seek(l.a)
+  del.textContent='×';del.title='Intervall löschen';del.onclick=()=>save(labels.filter(x=>x!==l))
+  row.append(jump,del);$('rows').append(row)
+  const mark=document.createElement('i')
+  mark.style.cssText='left:'+100*l.a/info.duration+'%;width:'+100*(l.b-l.a)/info.duration+'%'
+  $('bar').append(mark)
+ }
+}
+function save(next){
+ try{localStorage.setItem(key,JSON.stringify(next))}catch(e){error(e);return}
+ labels=next;start=null;$('msg').textContent='';list()
+}
+async function draw(){
+ const v=++version, a=t,w=width(),b=Math.min(info.duration,a+w)
+ try{
+  const r=await get('/frame?id='+id+'&t='+a+'&w='+w)
+  const img=await createImageBitmap(await r.blob())
+  if(v!==version){img.close();return}
+  $('screen').getContext('2d').drawImage(img,0,0);img.close()
+  shown={a,b};$('seek').value=a
+  $('clock').textContent=sec(a)+' – '+sec(b)+' / '+sec(info.duration)+' s'
+  $('events').textContent=Number(r.headers.get('X-Events')).toLocaleString('de')+' Events'
+  $('begin').disabled=false;$('end').disabled=start===null
+  if(!playing||b===info.duration){stop();return}
+  const speed=+$('speed').value
+  const step=Math.min(w,33333*speed)
+  timer=setTimeout(()=>{
+   t=Math.min(info.duration-1,Math.max(a+1,Math.round(base+(performance.now()-anchor)*1000*speed)))
+   draw()
+  },Math.max(0,(a+step-base)/1000/speed+anchor-performance.now()))
+ }catch(e){if(v===version)error(e)}
+}
+function seek(x){
+ if(!info)return
+ stop();shown=null;t=Math.min(info.duration-1,Math.max(0,x))
+ $('begin').disabled=$('end').disabled=true
+ draw()
+}
+async function openFile(){
+ stop();const v=++version;id=$('file').selectedIndex;info=shown=start=null
+ $('screen').getContext('2d').clearRect(0,0,1280,720)
+ $('msg').textContent='';$('clock').textContent='Lade …';$('events').textContent=''
+ $('rows').replaceChildren();$('bar').replaceChildren()
+ try{
+  const data=await (await get('/info?id='+id)).json()
+  if(v!==version)return
+  info=data;$('seek').max=info.duration-1;list();seek(0)
+ }catch(e){if(v===version)error(e)}
+}
+$('file').onchange=openFile
+$('seek').oninput=()=>{stop();version++;shown=null;const x=+$('seek').value;timer=setTimeout(()=>seek(x),40)}
+$('width').onchange=()=>seek(t)
+$('back').onclick=()=>seek(t-width())
+$('next').onclick=()=>seek(t+width())
+$('play').onclick=()=>{
+ if(playing){stop();version++;if(shown)t=shown.a;return}
+ if(!info)return
+ clearTimeout(timer)
+ if(shown?.b===info.duration)t=0
+ base=t;anchor=performance.now();playing=true;$('play').textContent='Pause';draw()
+}
+$('speed').onchange=()=>{base=t;anchor=performance.now()}
+function freeze(){stop();version++;t=shown.a}
+$('begin').onclick=()=>{if(shown){freeze();start=shown.a;$('msg').textContent='';list()}}
+$('cancel').onclick=()=>{start=null;$('msg').textContent='';list()}
+$('end').onclick=()=>{
+ if(!shown||start===null)return
+ freeze()
+ const l={file:files[id],origin:info.origin,a:start,b:shown.b}
+ if(l.b<=l.a)return error('Ende muss nach dem Anfang liegen.')
+ if(labels.some(x=>x.file===l.file&&x.origin===l.origin&&x.a<l.b&&x.b>l.a))return error('Überlappung mit gespeichertem Intervall.')
+ save([...labels,l].sort((x,y)=>x.file.localeCompare(y.file)||x.a-y.a))
+}
+function csv(){
+ return ['filename,damage_start_s,damage_end_s,start_us,end_us,label',...labels.map(l=>
+ ['"'+l.file.replaceAll('"','""')+'"',sec(l.a),sec(l.b),l.origin+l.a,l.origin+l.b,1].join(','))].join('\r\n')
+}
+$('csv').onclick=()=>{
+ const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([csv()],{type:'text/csv;charset=utf-8'}))
+ link.download='cable_labels.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
+document.onkeydown=e=>{
+ if(e.altKey||e.ctrlKey||e.metaKey)return
+ const action={a:'begin',b:'end',' ':'play',arrowleft:'back',arrowright:'next'}[e.key.toLowerCase()]
+ if(action){e.preventDefault();$(action).click()}
+}
+get('/files').then(r=>r.json()).then(data=>{
+ files=data;files.forEach(f=>$('file').add(new Option(f)))
+ if(files.length)openFile();else error('Keine HDF5-Dateien unter data gefunden.')
+}).catch(error)
+</script></html>

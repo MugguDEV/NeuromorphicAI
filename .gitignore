@@ -36,3 +36,10 @@ dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# SpikingJelly datasets, local dependencies, and training outputs (keep best.pt)
+SpikingJelly/data/
+SpikingJelly/pdfdeps/
+SpikingJelly/runs/*/*
+!SpikingJelly/runs/*/
+!SpikingJelly/runs/*/best.pt
