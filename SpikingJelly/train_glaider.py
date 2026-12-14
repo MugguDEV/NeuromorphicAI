@@ -49,11 +49,11 @@ def run_epoch(model, loader, device, optimizer=None):
                 f1=2*tp/max(1, 2*tp+fp+fn), tn=tn, fp=fp, fn=fn, tp=tp)
 
 
-def fit(model, train_loader, val_loader, device, epochs, lr, output):
+def fit(model, train_loader, val_loader, device, epochs, lr, weight_decay, output):
     output.mkdir(parents=True, exist_ok=False)
     print(f"Gerät: {device} | Ausgabe: {output}", flush=True)
     model.to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
     best = (-1., -math.inf)
     with (output / "history.csv").open("w", newline="", encoding="utf-8") as file:
         for epoch in range(1, epochs + 1):
@@ -88,6 +88,7 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--lr", type=float, default=0.001)
+    parser.add_argument("--weight-decay", type=float, default=1e-4)  # ← hier
     args = parser.parse_args()
     if args.epochs < 1 or args.batch_size < 1 or not 0 < args.lr < math.inf:
         parser.error("Epochen, Batchgröße und Lernrate müssen positiv sein.")
@@ -95,4 +96,4 @@ if __name__ == "__main__":
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     output = Path(__file__).resolve().parent / "runs" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     fit(GlAIder(), get_loader("train", args.batch_size), get_loader("val", args.batch_size),
-        device, args.epochs, args.lr, output)
+        device, args.epochs, args.lr, args.weight_decay, output)
