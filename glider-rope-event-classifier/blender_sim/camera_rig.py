@@ -31,7 +31,7 @@ class OpticsAndKinematicsSpec:
     mounting_mode: str              # "vehicle_active", "vehicle_no_payout", "static"
     camera_pitch_deg: float         # <0 downward meadow, ~0 horizon, >0 sky
     camera_roll_deg: float
-    climb_angle_deg: float          # 5° - 38° cable angle toward climbing glider
+    climb_angle_deg: float          # cable angle toward climbing glider
 
     # Cable & moving tow-vehicle motion (~30 km/h = 8.333 m/s)
     rope_speed_m_s: float
@@ -57,6 +57,7 @@ class OpticsAndKinematicsSpec:
     clip_duration_us: int
     dt_us: int
     num_frames: int
+    rope_row: float = 0.5
 
     @property
     def fov_x_m(self) -> float:
@@ -193,7 +194,10 @@ def sample_optics_and_kinematics(
         dt_us = max(10, clip_dur_us // max(1, num_frames - 1))
         clip_dur_us = dt_us * (num_frames - 1)
 
+    rows = kcfg.get("rope_row_ranges")
+    rope_row = float(rng.uniform(*rows[rng.integers(len(rows))])) if rows else 0.5
     return OpticsAndKinematicsSpec(
+        rope_row=rope_row,
         sensor_width_mm=sensor_w_mm,
         sensor_height_mm=sensor_h_mm,
         pixel_pitch_um=pitch_um,
@@ -262,6 +266,8 @@ def build_evk3_camera_and_rope_rig(
     cam_data.sensor_fit = "HORIZONTAL"
     cam_data.sensor_width = spec.sensor_width_mm
     cam_data.sensor_height = spec.sensor_height_mm
+    # Horizontal sensor fit expresses both shifts in units of image width.
+    cam_data.shift_y = (spec.rope_row - 0.5) * spec.render_height / spec.render_width
     cam_data.lens = spec.focal_length_mm
     cam_data.clip_start = 0.05
     cam_data.clip_end = 120.0

@@ -27,6 +27,7 @@ class WorldSpec:
     grass_tuft_count: int
     horizon_tree_count: int
     use_contrast_plate: bool
+    uniform_background: bool = False
 
 
 def sample_world_spec(cfg: dict[str, Any], rng: np.random.Generator) -> WorldSpec:
@@ -49,6 +50,7 @@ def sample_world_spec(cfg: dict[str, Any], rng: np.random.Generator) -> WorldSpe
         grass_tuft_count=int(wcfg.get("grass_tuft_count", 900)),
         horizon_tree_count=int(wcfg.get("horizon_tree_count", 18)),
         use_contrast_plate=use_plate,
+        uniform_background=bool(wcfg.get("uniform_background", False)),
     )
 
 
@@ -226,6 +228,17 @@ def build_meadow_world(
     sun_obj.location = Vector(rope_focus_pt) + sun_dir * 12.0
     sun_obj.rotation_mode = "QUATERNION"
     sun_obj.rotation_quaternion = sun_dir.to_track_quat("Z", "Y")
+
+    if world_spec.uniform_background:
+        # Keep the directional light and rope motion, remove distant optical flow.
+        for link in list(bg_node.inputs["Color"].links):
+            w_links.remove(link)
+        bg_node.inputs["Color"].default_value = (0.32, 0.34, 0.36, 1.0)
+        return {
+            "world": world, "sun_obj": sun_obj, "sun_dir": tuple(sun_dir),
+            "env_root": None, "ground_obj": None, "grass_obj": None,
+            "plate_obj": None, "shadow_gobo_obj": None,
+        }
 
     # Root empty for meadow + background (allows moving meadow in vehicle_mounted mode)
     env_root = bpy.data.objects.new("MeadowEnvironmentRoot", None)

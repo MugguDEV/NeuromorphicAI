@@ -27,6 +27,7 @@ from blender_sim.exr_to_prophesee import (
     luminance_to_imx636_log,
     simulate_imx636_events,
 )
+from blender_sim.meadow_world import sample_world_spec
 from blender_sim.rope_builder import sample_rope_spec
 from blender_sim.run_batch import build_batch_jobs
 from src.config import load_config
@@ -43,6 +44,27 @@ class TestBlenderEVK3Sim(unittest.TestCase):
     def setUp(self) -> None:
         with open(SIM_CFG_PATH, "r", encoding="utf-8") as f:
             self.sim_cfg = yaml.safe_load(f)
+
+    def test_uniform_background_and_legacy_meadow(self) -> None:
+        rng = np.random.default_rng(42)
+        self.assertTrue(sample_world_spec(self.sim_cfg, rng).uniform_background)
+        del self.sim_cfg["world"]["uniform_background"]
+        self.assertFalse(sample_world_spec(self.sim_cfg, rng).uniform_background)
+
+    def test_real_rope_framing(self) -> None:
+        rng = np.random.default_rng(42)
+        rows = []
+        for _ in range(64):
+            spec = sample_optics_and_kinematics(self.sim_cfg, rng)
+            rows.append(spec.rope_row)
+            pitch = math.radians(spec.camera_pitch_deg)
+            climb = math.radians(spec.climb_angle_deg)
+            angle = spec.camera_roll_deg - math.degrees(math.atan(math.tan(climb) * math.cos(pitch)))
+            self.assertTrue(4 <= angle <= 8)
+        self.assertLess(min(rows), 0.51)
+        self.assertGreater(max(rows), 0.72)
+        del self.sim_cfg["kinematics"]["rope_row_ranges"]
+        self.assertEqual(sample_optics_and_kinematics(self.sim_cfg, rng).rope_row, 0.5)
 
     def test_imx636_optical_geometry_and_hardware_roi(self) -> None:
         rng = np.random.default_rng(101)

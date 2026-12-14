@@ -402,7 +402,7 @@ def render_single_clip(
             tmp_exr_path = exr_dir / f"_tmp_frame_{frame_idx:05d}.exr"
             if tmp_exr_path.exists():
                 tmp_exr_path.unlink(missing_ok=True)
-            scene.render.filepath = str(tmp_exr_path)
+            scene.render.filepath = str(tmp_exr_path.resolve())
             bpy.ops.render.render(write_still=True)
             if tmp_exr_path.exists() and tmp_exr_path.stat().st_size > 2048:
                 tmp_exr_path.replace(exr_path)
@@ -450,6 +450,8 @@ def render_single_clip(
         "f_stop": round(ok_spec.f_stop, 2),
         "distance_m": round(ok_spec.distance_m, 3),
         "mounting_mode": ok_spec.mounting_mode,
+        "rope_row": ok_spec.rope_row,
+        "camera_roll_deg": ok_spec.camera_roll_deg,
         "camera_pitch_deg": round(ok_spec.camera_pitch_deg, 2),
         "climb_angle_deg": round(ok_spec.climb_angle_deg, 2),
         "rope_spec": asdict(rope_spec),
