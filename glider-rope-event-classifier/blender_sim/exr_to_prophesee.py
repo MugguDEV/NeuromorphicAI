@@ -242,22 +242,28 @@ def _apply_erc_limiter(
 
 
 def simulate_imx636_events(
-    luminance_frames: np.ndarray,
+    luminance_frames: np.ndarray | Any,
     timestamps_us: np.ndarray,
     params: IMX636Params | None = None,
     rng: np.random.Generator | None = None,
 ) -> EventArray:
     """
     Simulate Prophesee EVK3 / Sony IMX636 asynchronous Contrast-Detection (CD) events
-    from linear scene-radiance luminance frames `(N, H, W)`.
+    from linear scene-radiance luminance frames `(N, H, W)` or an iterable of `(H, W)` frames.
+    Streams one frame at a time to keep peak RAM usage O(H * W) instead of O(N * H * W).
     """
     if params is None:
         params = IMX636Params()
     if rng is None:
         rng = np.random.default_rng()
 
-    num_frames, height, width = luminance_frames.shape
-    if num_frames < 2:
+    frame_iter = iter(luminance_frames)
+    first_lum = next(frame_iter, None)
+    if first_lum is None:
+        if isinstance(luminance_frames, np.ndarray) and luminance_frames.ndim == 3:
+            _, height, width = luminance_frames.shape
+        else:
+            height, width = 0, 0
         return EventArray(
             x=np.empty(0, dtype=np.uint16),
             y=np.empty(0, dtype=np.uint16),
@@ -267,8 +273,19 @@ def simulate_imx636_events(
             height=height,
         )
 
-    log_frames = luminance_to_imx636_log(luminance_frames, eps=params.dark_eps_luminance)
-    median_y = max(float(np.median(luminance_frames[0])), 1e-3)
+    height, width = first_lum.shape
+    num_timestamps = int(len(timestamps_us))
+    if num_timestamps < 2:
+        return EventArray(
+            x=np.empty(0, dtype=np.uint16),
+            y=np.empty(0, dtype=np.uint16),
+            t=np.empty(0, dtype=np.int64),
+            p=np.empty(0, dtype=np.int8),
+            width=width,
+            height=height,
+        )
+
+    median_y = max(float(np.median(first_lum)), 1e-3)
 
     theta_pos = np.clip(
         rng.normal(params.pos_thres, params.sigma_thres, size=(height, width)),
@@ -281,7 +298,7 @@ def simulate_imx636_events(
         None,
     ).astype(np.float32)
 
-    lp_state = log_frames[0].copy()
+    lp_state = luminance_to_imx636_log(first_lum, eps=params.dark_eps_luminance)
     l_ref = lp_state.copy()
     last_event_t = np.full((height, width), -10**12, dtype=np.int64)
 
@@ -292,16 +309,18 @@ def simulate_imx636_events(
 
     max_step = max(1, int(params.max_events_per_pixel_step))
 
-    for k in range(num_frames - 1):
+    for k, next_lum in enumerate(frame_iter):
+        if k + 1 >= num_timestamps:
+            break
         t0 = int(timestamps_us[k])
         t1 = int(timestamps_us[k + 1])
         dt_us = max(1, t1 - t0)
         dt_s = dt_us * 1e-6
 
-        target_log = log_frames[k + 1]
+        target_log = luminance_to_imx636_log(next_lum, eps=params.dark_eps_luminance)
         if params.cutoff_hz > 0.0:
             # Illuminance-proportional photoreceptor bandwidth (bias_fo)
-            rel_illum = np.clip(luminance_frames[k + 1] / median_y, 0.08, 4.0)
+            rel_illum = np.clip(next_lum / median_y, 0.08, 4.0)
             eff_cutoff = params.cutoff_hz * rel_illum
             tau = 1.0 / (2.0 * np.pi * np.maximum(eff_cutoff, 1.0))
             alpha = np.clip(dt_s / (tau + dt_s), 0.0, 1.0).astype(np.float32)
@@ -444,21 +463,21 @@ def convert_exr_sequence_to_events(
         dt_us = int(gt_meta.get("dt_us", 100))
         timestamps_us = np.arange(len(exr_files), dtype=np.int64) * dt_us
 
-    lum_list: list[np.ndarray] = []
     mid_idx = len(exr_files) // 2
     mid_rgb: np.ndarray | None = None
     tonemapped_stack: list[np.ndarray] = []
 
-    for idx, exr_path in enumerate(exr_files):
-        rgb = read_linear_exr_rgb(exr_path)
-        if idx == mid_idx:
-            mid_rgb = rgb
-        if save_rgb_stack_npy is not None:
-            tonemapped_stack.append(tonemap_hdr_preview(rgb))
-        lum_list.append(linear_rgb_to_luminance(rgb))
+    def _iter_luminance_frames():
+        nonlocal mid_rgb
+        for idx, exr_path in enumerate(exr_files):
+            rgb = read_linear_exr_rgb(exr_path)
+            if idx == mid_idx:
+                mid_rgb = rgb
+            if save_rgb_stack_npy is not None:
+                tonemapped_stack.append(tonemap_hdr_preview(rgb))
+            yield linear_rgb_to_luminance(rgb)
 
-    lum_stack = np.stack(lum_list, axis=0)
-    events = simulate_imx636_events(lum_stack, timestamps_us, params=params, rng=rng)
+    events = simulate_imx636_events(_iter_luminance_frames(), timestamps_us, params=params, rng=rng)
 
     h5_meta = {
         "sensor": "Prophesee_EVK3_IMX636",
